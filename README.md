@@ -103,6 +103,14 @@ npm run stories
 
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
+### Run with Docker (no Node needed)
+
+```bash
+docker compose up --build -d
+```
+
+This builds the local-mode app and serves it at [http://localhost:3000](http://localhost:3000), reachable from this machine only. The container runs as a non-root user on a read-only filesystem with all capabilities dropped. Server-side API keys are read from `.env.local` if it exists; they are never copied into the image. The HaLo Bridge still runs on your machine, not in the container.
+
 ### HaLo Bridge Setup
 
 Install and run the HaLo Bridge to connect your NFC reader. The bridge runs on `ws://127.0.0.1:32868/ws` by default.

@@ -196,13 +196,13 @@ const balances = await batchGetBalances(
 ### Get Token Prices
 
 ```typescript
-import { getTokenPrices, clearPriceCache } from '@/lib/price-oracle';
+import { getTokenPricesWithAddresses, clearPriceCache } from '@/lib/price-oracle';
 
-const prices = await getTokenPrices([
-  'ETH',
-  'USDC'
+const prices = await getTokenPricesWithAddresses([
+  { symbol: 'ETH', address: 'native', chainId: 8453 },
+  { symbol: 'USDC', address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', chainId: 8453 }
 ]);
-// Returns: { ETH: 2500.00, USDC: 1.00 }
+// Returns: { native: 2500.00, '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': 1.00 }
 
 // Force fresh price fetch
 clearPriceCache();
@@ -261,7 +261,7 @@ NEXT_PUBLIC_APP_MODE=local
 
 # --- Local development ---
 # Pricing is always on in local mode. The server-side keys below work locally too.
-NEXT_PUBLIC_0X_API_KEY=your_0x_api_key_here          # token swaps (legacy: ends up in the client bundle; prefer ZEROX_API_KEY)
+NEXT_PUBLIC_0X_API_KEY=your_0x_api_key_here          # token swaps (legacy fallback, read server-side; prefer ZEROX_API_KEY)
 
 # --- Hosted deployment (server-side keys; kept secret, proxied) ---
 NEXT_PUBLIC_PRICING_ENABLED=true                     # turns pricing on in hosted mode

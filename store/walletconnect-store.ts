@@ -36,7 +36,7 @@ interface WalletConnectState {
   pair: (uri: string) => Promise<void>;
   approveProposal: () => Promise<void>;
   rejectProposal: () => Promise<void>;
-  approveRequest: (pin?: string) => Promise<void>;
+  approveRequest: (pin?: string, maxFeeWei?: bigint) => Promise<void>;
   rejectRequest: () => Promise<void>;
   disconnect: (topic: string) => Promise<void>;
   refreshSessions: () => Promise<void>;
@@ -44,6 +44,14 @@ interface WalletConnectState {
 }
 
 let listenersRegistered = false;
+
+function sessionIsFor(session: any, address: string | null): boolean {
+  if (!session || !address) return false;
+  const suffix = `:${address.toLowerCase()}`;
+  return Object.values(session.namespaces ?? {}).some((ns: any) =>
+    (ns?.accounts ?? []).some((a: unknown) => typeof a === "string" && a.toLowerCase().endsWith(suffix))
+  );
+}
 
 function dappName(get: () => WalletConnectState, topic: string): string {
   const s = get().sessions.find((x) => x.topic === topic);
@@ -55,6 +63,32 @@ export const useWalletConnectStore = create<WalletConnectState>((set, get) => {
   const advanceQueue = () => {
     const [next, ...rest] = get().requestQueue;
     set({ pendingRequest: next ?? null, requestQueue: rest });
+  };
+
+  const rejectAll = (requests: any[], code: number, message: string) => {
+    for (const r of requests) respondError(r.topic, r.id, code, message).catch(() => {});
+  };
+
+  const dropRequests = (keep: (request: any) => boolean, code: number, message: string) => {
+    const all = [get().pendingRequest, ...get().requestQueue].filter(Boolean);
+    const kept = all.filter(keep);
+    if (kept.length === all.length) return;
+    rejectAll(all.filter((r) => !keep(r)), code, message);
+    set({ pendingRequest: kept[0] ?? null, requestQueue: kept.slice(1) });
+  };
+
+  const syncSessionsToCard = async () => {
+    const { address } = useWalletStore.getState();
+    if (!address) {
+      set({ pendingProposal: null });
+      dropRequests(() => false, 4100, "No wallet connected.");
+      return;
+    }
+    const stale = (await getActiveSessions()).filter((s: any) => !sessionIsFor(s, address));
+    for (const s of stale) await disconnectSession(s.topic).catch(() => {});
+    const gone = new Set(stale.map((s: any) => s.topic));
+    dropRequests((r) => !gone.has(r.topic), 4100, "This session belongs to a different wallet.");
+    await get().refreshSessions();
   };
 
   return {
@@ -76,17 +110,32 @@ export const useWalletConnectStore = create<WalletConnectState>((set, get) => {
             set({ pendingProposal: proposal });
           });
           kit.on("session_request", (request: any) => {
+            const session = kit.getActiveSessions()[request.topic];
+            if (!sessionIsFor(session, useWalletStore.getState().address)) {
+              respondError(request.topic, request.id, 4100, "This session belongs to a different wallet.").catch(() => {});
+              return;
+            }
             // One request is reviewed at a time; later ones wait in a queue
             // instead of being silently dropped.
             if (!get().pendingRequest) set({ pendingRequest: request });
             else set({ requestQueue: [...get().requestQueue, request] });
           });
-          kit.on("session_delete", () => {
+          kit.on("session_delete", (event: any) => {
+            const topic = event?.topic;
+            if (topic) {
+              const all = [get().pendingRequest, ...get().requestQueue].filter(Boolean);
+              const kept = all.filter((r) => r.topic !== topic);
+              if (kept.length !== all.length) set({ pendingRequest: kept[0] ?? null, requestQueue: kept.slice(1) });
+            }
             get().refreshSessions();
+          });
+          useWalletStore.subscribe((state, prev) => {
+            if (state.address !== prev.address) syncSessionsToCard().catch(() => {});
           });
           listenersRegistered = true;
         }
         set({ initialized: true });
+        await syncSessionsToCard();
         await get().refreshSessions();
       } catch (err: any) {
         log.warn("[WC] init failed:", err?.message);
@@ -145,7 +194,7 @@ export const useWalletConnectStore = create<WalletConnectState>((set, get) => {
       }
     },
 
-    approveRequest: async (pin?: string) => {
+    approveRequest: async (pin?: string, maxFeeWei?: bigint) => {
       const request = get().pendingRequest;
       if (!request) return;
       const { topic, id } = request;
@@ -154,7 +203,7 @@ export const useWalletConnectStore = create<WalletConnectState>((set, get) => {
       try {
         // Signing stack is loaded only when a request is actually approved.
         const { executeRequest } = await import("@/lib/walletconnect/request-handlers");
-        const result = await executeRequest(request, { pin });
+        const result = await executeRequest(request, { pin, maxFeeWei });
         if (method === "eth_sendTransaction" && typeof result === "string") {
           // Broadcast already happened: record it even if replying to the dApp fails.
           recordActivity({ hash: result, chainId: parseCaipChainId(request.params.chainId), kind: "dapp", label: name });

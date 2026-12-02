@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo, useRef, type RefObject } from "react";
 import { ethers } from "ethers";
-import { feeFields } from "@/lib/card/tx";
+import { feeFields, reviewStillHolds, REVIEW_CHANGED_MESSAGE } from "@/lib/card/tx";
 import { useWalletStore } from "@/store/wallet-store";
 import { PinInput } from "./pin-input";
 import { X, ArrowLeft, Loader2, ChevronDown, ArrowUpDown, ClipboardPaste } from "lucide-react";
@@ -19,6 +19,7 @@ import { friendlyTxError, isRetryablePinError } from "@/lib/tx-errors";
 import { broadcastSigned, BroadcastUncertainError, UNCERTAIN_SEND_MESSAGE } from "@/lib/broadcast";
 import { recordActivity } from "@/store/activity-store";
 import { getChainDisplayName, getNativeSymbol } from "@/lib/supported-chains";
+import { tokenKey } from "@/lib/token-lists";
 import { looksLikeEns, resolveEns } from "@/lib/ens";
 import type { ProgressStep } from "./signing/signing-progress";
 import type { TransactionSummary } from "./transaction-completion-modal";
@@ -32,8 +33,8 @@ interface Token {
   usdPrice?: number;
 }
 
-type PriceMap = { [symbol: string]: number };
-type ImageMap = { [symbolUpper: string]: string };
+type PriceMap = { [key: string]: number };
+type ImageMap = { [key: string]: string };
 
 const erc20 = new ethers.Interface(["function transfer(address to, uint256 amount) returns (bool)"]);
 
@@ -45,6 +46,7 @@ interface Review {
   gasLimit: bigint;
   /** Worst-case fee in native wei (gasLimit × max fee). */
   feeWei: bigint;
+  chainId: number;
 }
 
 /** Keep a typed amount to digits and one dot. Returns null for anything else. */
@@ -351,8 +353,8 @@ export function SendToken({
   const isNative = token.address === "native";
   const nativeSymbol = getNativeSymbol(chainId);
   const network = getChainDisplayName(chainId, chainName);
-  const price = tokenPrices[token.symbol];
-  const nativePrice = tokenPrices[nativeSymbol];
+  const price = tokenPrices[tokenKey(token)];
+  const nativePrice = tokenPrices.native;
   const hasPrice = !!price && price > 0;
 
   const sendable = useMemo(() => (tokens ?? []).filter((t) => parseFloat(t.balance) > 0), [tokens]);
@@ -469,10 +471,13 @@ export function SendToken({
       const provider = getProvider(chainId, rpcUrl);
       const call = buildCall(to, amountWei);
       const [estimate, feeData, nativeBal] = await Promise.all([
-        provider.estimateGas({ ...call, from: address }).catch((err) => {
+        provider.estimateGas({ ...call, from: address }).catch(async (err) => {
           // A plain native transfer to an EOA always costs 21000 on L1-style chains.
           // A revert means the recipient contract refuses it: don't send anyway.
-          if (isNative && err?.code !== "INSUFFICIENT_FUNDS" && err?.code !== "CALL_EXCEPTION") return 21000n;
+          if (isNative && err?.code !== "INSUFFICIENT_FUNDS" && err?.code !== "CALL_EXCEPTION") {
+            const code = await provider.getCode(to).catch(() => null);
+            if (code === "0x") return 21000n;
+          }
           throw err;
         }),
         provider.getFeeData(),
@@ -499,6 +504,7 @@ export function SendToken({
         amountWei,
         gasLimit,
         feeWei,
+        chainId,
       });
     } catch (err: any) {
       setError(friendlyTxError(err, nativeSymbol));
@@ -519,13 +525,20 @@ export function SendToken({
         provider.getTransactionCount(address, "pending"),
         provider.getFeeData(),
       ]);
+      const fees = feeFields(chainId, feeData);
+      if (!reviewStillHolds(review, chainId, fees)) {
+        setShowPinInput(false);
+        setReview(null);
+        setError(REVIEW_CHANGED_MESSAGE);
+        return;
+      }
       const call = buildCall(review.to, review.amountWei);
       const transaction: ethers.TransactionRequest = {
         ...call,
         nonce,
         chainId,
         gasLimit: review.gasLimit,
-        ...feeFields(chainId, feeData),
+        ...fees,
       };
 
       setSignStep("sign");
@@ -613,7 +626,7 @@ export function SendToken({
         <ReviewStep
           review={review}
           token={token}
-          tokenImage={tokenImages[token.symbol.toUpperCase()]}
+          tokenImage={tokenImages[tokenKey(token)]}
           chainId={chainId}
           network={network}
           price={hasPrice ? price : undefined}
@@ -650,13 +663,13 @@ export function SendToken({
                   className="sw-chip pl-1 pr-2.5 py-1 text-sm"
                   aria-label={`Token: ${token.symbol}. Change token`}
                 >
-                  <TokenIcon symbol={token.symbol} url={tokenImages[token.symbol.toUpperCase()]} size="sm" chainId={chainId} />
+                  <TokenIcon symbol={token.symbol} url={tokenImages[tokenKey(token)]} size="sm" chainId={chainId} />
                   {token.symbol}
                   <ChevronDown className="w-4 h-4 text-(--sw-muted)" aria-hidden="true" />
                 </button>
               ) : (
                 <span className="sw-chip pl-1 pr-3 py-1 text-sm hover:bg-(--sw-fill-strong)!">
-                  <TokenIcon symbol={token.symbol} url={tokenImages[token.symbol.toUpperCase()]} size="sm" chainId={chainId} />
+                  <TokenIcon symbol={token.symbol} url={tokenImages[tokenKey(token)]} size="sm" chainId={chainId} />
                   {token.symbol}
                 </span>
               )}

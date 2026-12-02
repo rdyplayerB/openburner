@@ -18,6 +18,7 @@ import {
   fetchNftOnChain,
   isNftAutoDiscoverySupported,
   nftKey,
+  sanitizeNfts,
   type NftItem,
 } from "@/lib/nft";
 
@@ -57,7 +58,7 @@ export function NftGallery({ onReceive }: { onReceive?: () => void }) {
   const loadManual = useCallback((): NftItem[] => {
     try {
       const stored = localStorage.getItem(MANUAL_KEY(chainId));
-      return stored ? (JSON.parse(stored) as NftItem[]) : [];
+      return stored ? sanitizeNfts(JSON.parse(stored)) : [];
     } catch {
       return [];
     }

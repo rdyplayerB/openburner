@@ -4,7 +4,7 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "
 import { ethers } from "ethers";
 import { useWalletStore } from "@/store/wallet-store";
 import { Plus, RefreshCw, X, Trash2, Search, ArrowDownUp, AlertTriangle, ArrowUpRight, Repeat2, Copy, Check, ExternalLink } from "lucide-react";
-import { getTokenListForChain } from "@/lib/token-lists";
+import { getTokenListForChain, tokenKey } from "@/lib/token-lists";
 import { batchGetBalances, batchGetTokenMetadata } from "@/lib/multicall";
 import { getTokenPricesWithAddresses, clearPriceCache, fetchTokenDataByContract } from "@/lib/price-oracle";
 import { batchGetTokenImages, getCachedTokenImage, preloadCommonTokenImages } from "@/lib/token-icons";
@@ -28,8 +28,8 @@ export interface Token {
   usdPrice?: number;
 }
 
-type PriceMap = { [symbol: string]: number };
-type ImageMap = { [symbol: string]: string };
+type PriceMap = { [key: string]: number };
+type ImageMap = { [key: string]: string };
 
 export interface TokenListStatus {
   loading: boolean;
@@ -219,8 +219,8 @@ function TokenListImpl({
   onStatusChangeRef.current = onStatusChange;
 
   useEffect(() => {
-    preloadCommonTokenImages();
-  }, []);
+    preloadCommonTokenImages(chainId);
+  }, [chainId]);
 
   // Report to the parent: balances as soon as they land, then icons/prices as they arrive.
   useEffect(() => {
@@ -254,8 +254,8 @@ function TokenListImpl({
       const known: ImageMap = {};
       const missing: Token[] = [];
       for (const t of list) {
-        const url = getCachedTokenImage(t.symbol, t.address, chainId);
-        if (url) known[t.symbol.toUpperCase()] = url;
+        const url = getCachedTokenImage({ symbol: t.symbol, address: t.address, chainId });
+        if (url) known[tokenKey(t)] = url;
         else missing.push(t);
       }
       setTokenImages((prev) => ({ ...prev, ...known }));
@@ -268,7 +268,7 @@ function TokenListImpl({
         .then((found) => {
           if (req !== requestId.current) return;
           const fetched: ImageMap = {};
-          found.forEach((url, sym) => (fetched[sym] = url));
+          found.forEach((url, key) => (fetched[key] = url));
           setTokenImages((prev) => {
             const next = { ...prev, ...known, ...fetched };
             const entry = listCache.get(key);
@@ -381,7 +381,7 @@ function TokenListImpl({
             t.address.toLowerCase().includes(q)
         )
       : tokens;
-    const value = (t: Token) => parseFloat(t.balance) * (tokenPrices[t.symbol] || 0);
+    const value = (t: Token) => parseFloat(t.balance) * (tokenPrices[tokenKey(t)] || 0);
     return [...filtered].sort((a, b) => {
       // Native token always first.
       if (a.address === "native") return -1;
@@ -640,7 +640,7 @@ function TokenListImpl({
             const isNative = token.address === "native";
             const lower = token.address.toLowerCase();
             const isCustomToken = !isNative && customSet.has(lower) && !popularSet.has(lower);
-            const price = tokenPrices[token.symbol];
+            const price = tokenPrices[tokenKey(token)];
             const amount = parseFloat(token.balance);
             const usd = pricingEnabled && price !== undefined ? amount * price : null;
             const balanceText = formatTokenBalance(token.balance, stable(token.symbol));
@@ -656,7 +656,7 @@ function TokenListImpl({
                   className="w-full flex items-center gap-3 px-2 py-2.5 rounded-xl text-left transition-colors hover:bg-(--sw-fill) focus-visible:bg-(--sw-fill)"
                   aria-label={`${token.name}: ${balanceText} ${token.symbol}${usd !== null ? `, ${formatUsd(usd)}` : ""}`}
                 >
-                  <TokenIcon symbol={token.symbol} url={tokenImages[token.symbol.toUpperCase()]} size="md" />
+                  <TokenIcon symbol={token.symbol} url={tokenImages[tokenKey(token)]} size="md" />
                   <span className="flex-1 min-w-0">
                     <span className="flex items-center gap-1.5">
                       <span className="text-[15px] font-semibold text-(--sw-ink) truncate">{token.name}</span>
@@ -693,8 +693,8 @@ function TokenListImpl({
         <TokenSheet
           token={openToken}
           chainId={chainId}
-          image={tokenImages[openToken.symbol.toUpperCase()]}
-          price={pricingEnabled ? tokenPrices[openToken.symbol] : undefined}
+          image={tokenImages[tokenKey(openToken)]}
+          price={pricingEnabled ? tokenPrices[tokenKey(openToken)] : undefined}
           isCustom={
             openToken.address !== "native" &&
             customSet.has(openToken.address.toLowerCase()) &&

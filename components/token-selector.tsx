@@ -6,6 +6,7 @@ import { Modal } from "./common/modal";
 import { TokenIcon } from "./common/token-icon";
 import { getAppConfig } from "@/lib/config/environment";
 import { formatTokenBalance } from "@/lib/format-utils";
+import { tokenKey } from "@/lib/token-lists";
 
 interface Token {
   address: string;
@@ -20,8 +21,8 @@ interface TokenSelectorProps {
   tokens: Token[];
   onSelectToken: (token: Token) => void;
   onClose: () => void;
-  tokenImages: { [symbol: string]: string };
-  tokenPrices: { [symbol: string]: number };
+  tokenImages: { [key: string]: string };
+  tokenPrices: { [key: string]: number };
   title?: string;
   onAddToken?: () => void;
   /** Address of the token that's currently chosen (shows a check). */
@@ -52,7 +53,7 @@ export function TokenSelector({
 
   const filteredTokens = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    const value = (t: Token) => parseFloat(t.balance) * (tokenPrices[t.symbol] || 0);
+    const value = (t: Token) => parseFloat(t.balance) * (tokenPrices[tokenKey(t)] || 0);
     return tokens
       .filter(
         (t) =>
@@ -129,7 +130,7 @@ export function TokenSelector({
         ) : (
           filteredTokens.map((token) => {
             const amount = parseFloat(token.balance);
-            const price = tokenPrices[token.symbol];
+            const price = tokenPrices[tokenKey(token)];
             const selected = !!selectedAddress && selectedAddress.toLowerCase() === token.address.toLowerCase();
             return (
               <button
@@ -144,7 +145,7 @@ export function TokenSelector({
                   selected ? "bg-(--sw-fill)" : ""
                 }`}
               >
-                <TokenIcon symbol={token.symbol} url={tokenImages[token.symbol.toUpperCase()]} size="md" />
+                <TokenIcon symbol={token.symbol} url={tokenImages[tokenKey(token)]} size="md" />
                 <span className="flex-1 min-w-0">
                   <span className="flex items-center gap-1.5">
                     <span className="font-semibold text-sm text-(--sw-ink) truncate">{token.symbol}</span>

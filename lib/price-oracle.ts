@@ -13,6 +13,7 @@ import { coinGeckoLimiter } from "./coingecko-rate-limiter";
 import { getAppConfig } from "./config/environment";
 import { getUserKey } from "./user-keys";
 import { getChainConfig, getCustomCurrencySymbol } from "./supported-chains";
+import { isListedToken, tokenKey } from "./token-lists";
 import { log } from "./log";
 
 /** Header carrying the user's CoinGecko key (this browser) to the proxy, if set. */
@@ -132,15 +133,13 @@ export function sourceFor(token: { symbol: string; address?: string; chainId?: n
     return id ? { kind: "id", id, cacheKey: `id:${id}` } : null;
   }
   const mapped = SYMBOL_TO_COINGECKO_ID[symbol];
-  if (mapped) return { kind: "id", id: mapped, cacheKey: `id:${mapped}` };
-  if (token.address && token.chainId) {
-    const platform = getChainConfig(token.chainId)?.coingeckoPlatform;
-    if (platform) {
-      const address = token.address.toLowerCase();
-      return { kind: "contract", platform, address, cacheKey: `${platform}:${address}` };
-    }
+  if (!token.address || !token.chainId) {
+    return mapped ? { kind: "id", id: mapped, cacheKey: `id:${mapped}` } : null;
   }
-  return null;
+  const address = token.address.toLowerCase();
+  if (mapped && isListedToken(token.chainId, address, symbol)) return { kind: "id", id: mapped, cacheKey: `id:${mapped}` };
+  const platform = getChainConfig(token.chainId)?.coingeckoPlatform;
+  return platform ? { kind: "contract", platform, address, cacheKey: `${platform}:${address}` } : null;
 }
 
 async function getJson(url: string): Promise<any> {
@@ -196,29 +195,30 @@ async function fetchSources(sources: PriceSource[]): Promise<void> {
 }
 
 /**
- * Prices (USD) keyed by token symbol. Native tokens use the chain's native coin;
- * other tokens are looked up by symbol (well-known) or by contract address.
+ * Prices (USD) keyed by tokenKey: "native" for the chain's native coin, the
+ * lowercased contract address otherwise. Listed tokens are looked up by their
+ * well-known coin id, everything else by contract address.
  * Pass `force` to bypass freshness (manual refresh).
  */
 export async function getTokenPricesWithAddresses(
-  tokens: Array<{ symbol: string; address?: string; chainId?: number }>,
+  tokens: Array<{ symbol: string; address: string; chainId?: number }>,
   opts: { force?: boolean } = {}
-): Promise<{ [symbol: string]: number }> {
-  const result: { [symbol: string]: number } = {};
+): Promise<{ [key: string]: number }> {
+  const result: { [key: string]: number } = {};
   if (!getAppConfig().pricingEnabled) {
-    for (const t of tokens) result[t.symbol] = 0;
+    for (const t of tokens) result[tokenKey(t)] = 0;
     return result;
   }
 
   const now = Date.now();
   const toFetch: PriceSource[] = [];
   const toRevalidate: PriceSource[] = [];
-  const sourceBySymbol = new Map<string, PriceSource>();
+  const sourceByKey = new Map<string, PriceSource>();
 
   for (const token of tokens) {
     const source = sourceFor(token);
     if (!source) continue;
-    sourceBySymbol.set(token.symbol, source);
+    sourceByKey.set(tokenKey(token), source);
     const cached = readCache(source.cacheKey);
     const age = cached ? now - cached.lastUpdated : Infinity;
     if (!opts.force && cached && age < freshFor(token.symbol)) continue;
@@ -233,22 +233,11 @@ export async function getTokenPricesWithAddresses(
     await fetchSources(toFetch);
   }
 
-  sourceBySymbol.forEach((source, symbol) => {
+  sourceByKey.forEach((source, key) => {
     const cached = readCache(source.cacheKey);
-    if (cached) result[symbol] = cached.usd;
+    if (cached) result[key] = cached.usd;
   });
   return result;
-}
-
-/** Prices keyed by symbol, for well-known symbols only. */
-export async function getTokenPrices(symbols: string[]): Promise<{ [symbol: string]: number }> {
-  return getTokenPricesWithAddresses(symbols.map((symbol) => ({ symbol })));
-}
-
-/** USD price of one symbol (0 when unknown or pricing is disabled). */
-export async function getTokenPrice(symbol: string): Promise<number> {
-  const prices = await getTokenPrices([symbol]);
-  return prices[symbol] || 0;
 }
 
 /**

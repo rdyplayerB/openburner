@@ -9,7 +9,7 @@ import { useSwapStore, SwapTokenInfo } from '../store/swap-store';
 import { recordActivity, settleActivity } from '../store/activity-store';
 import { setCardPhase } from '../store/signing-store';
 import { getSwapQuote, buildSwapTransaction, validateSwapQuote, getPriceImpactWarning, type SwapQuote } from '../lib/swap-api';
-import { getAllowanceInfo, buildInfiniteApprovalTransaction, buildSpecificApprovalTransaction } from '../lib/token-allowance';
+import { getAllowanceInfo, buildSpecificApprovalTransaction, buildRevokeAllowanceTransaction } from '../lib/token-allowance';
 import { getAppConfig } from '../lib/config/environment';
 import { TokenSelector } from './token-selector';
 import { PinInput } from './pin-input';
@@ -17,7 +17,7 @@ import { Modal } from './common/modal';
 import { TokenIcon, ChainLogo } from './common/token-icon';
 import type { ProgressStep } from './signing/signing-progress';
 import { getTokenImage, getCachedTokenImage } from '../lib/token-icons';
-import { getTokenListForChain } from '../lib/token-lists';
+import { getTokenListForChain, tokenKey } from '../lib/token-lists';
 import { formatSwapBalance } from '../lib/format-utils';
 import { getProvider } from '../lib/provider';
 import { truncateToDecimals, parseAmount, formatAmountForInput, getNativeGasReserve } from '../lib/amount';
@@ -50,8 +50,8 @@ interface SwapTokenProps {
   onTransactionSubmitted?: (tx: TransactionSummary) => void;
   initialFromToken?: SwapTokenInfo;
   availableTokens?: SwapTokenInfo[];
-  tokenImages?: { [symbol: string]: string };
-  tokenPrices?: { [symbol: string]: number };
+  tokenImages?: { [key: string]: string };
+  tokenPrices?: { [key: string]: number };
   onTokenAdded?: (token: SwapTokenInfo, imageUrl?: string) => void;
 }
 
@@ -176,9 +176,9 @@ export function SwapToken({
   const images = useMemo(() => {
     const map = { ...tokenImages };
     for (const t of receiveTokens) {
-      const key = t.symbol.toUpperCase();
+      const key = tokenKey(t);
       if (map[key]) continue;
-      const url = getCachedTokenImage(t.symbol, t.address === 'native' ? undefined : t.address, chainId);
+      const url = getCachedTokenImage({ symbol: t.symbol, address: t.address, chainId });
       if (url) map[key] = url;
     }
     return map;
@@ -226,7 +226,7 @@ export function SwapToken({
         setQuoteError('No route found for this pair. Try a smaller amount or another token.');
         return;
       }
-      if (!validateSwapQuote(next, sellAmount)) {
+      if (!validateSwapQuote(next, { sellToken: fromToken.address, buyToken: toToken.address, sellAmount })) {
         setQuoteError("Couldn't get a usable quote. Try again.");
         return;
       }
@@ -382,7 +382,7 @@ export function SwapToken({
 
       let imageUrl: string | null = null;
       try {
-        imageUrl = await getTokenImage(symbol, tokenAddr, chainId);
+        imageUrl = await getTokenImage({ symbol, address: tokenAddr, chainId });
       } catch {
         /* icon is optional */
       }
@@ -447,6 +447,28 @@ export function SwapToken({
     settleActivity(hash, { status: ok ? 'success' : 'failed' });
   };
 
+  const buildExactApproval = async (provider: ethers.Provider, token: string, symbol: string, spender: string, amount: string, owner: string, pin: string) => {
+    const build = () => buildSpecificApprovalTransaction(token, spender, amount, owner, provider);
+    try {
+      return await build();
+    } catch (error) {
+      const info = await getAllowanceInfo(token, symbol, spender, amount, owner, provider);
+      if (info.currentAllowance === '0') throw error;
+      showToast(`Resetting your ${symbol} approval first…`, 'info');
+      const resetTx = await buildRevokeAllowanceTransaction(token, spender, owner, provider);
+      const signedReset = await signWithCard(resetTx, pin, 'approve');
+      const resetHash = await broadcastSigned(provider, signedReset).catch((e) => {
+        if (e instanceof BroadcastUncertainError) trackApproval(e.hash, symbol);
+        throw e;
+      });
+      trackApproval(resetHash, symbol);
+      const resetReceipt = await provider.waitForTransaction(resetHash);
+      settleApproval(resetHash, resetReceipt?.status !== 0);
+      if (resetReceipt?.status === 0) throw new Error('Resetting the approval failed on-chain. Try again.');
+      return build();
+    }
+  };
+
   // Manual approval (auto-approve off): exact amount.
   const handleApprovalPinSubmit = async (enteredPin: string) => {
     if (!quote || !fromToken || !address || !rpcUrl || !keySlot || isApproving) return;
@@ -456,7 +478,7 @@ export function SwapToken({
     try {
       const provider = getProvider(chainId, rpcUrl);
       setStep('prepare');
-      const approvalTx = await buildSpecificApprovalTransaction(fromToken.address, quote.allowanceTarget, quote.sellAmount, address, provider);
+      const approvalTx = await buildExactApproval(provider, fromToken.address, fromToken.symbol, quote.allowanceTarget, quote.sellAmount, address, enteredPin);
       const signed = await signWithCard(approvalTx, enteredPin, 'approve');
       setStep('send-approval');
       hash = await broadcastSigned(provider, signed).catch((e) => {
@@ -506,10 +528,21 @@ export function SwapToken({
       let currentQuote: SwapQuote = quote;
 
       // Read fresh: a retry after a confirmed approval must not approve again.
-      const allowance = useSwapStore.getState().allowanceInfo;
+      const expected = { sellToken: fromToken.address, buyToken: toToken.address, sellAmount: sellWei?.toString() ?? '0' };
+      if (!validateSwapQuote(quote, expected)) throw new Error("This quote no longer matches your swap. Get a new quote and try again.");
+
+      let allowance = useSwapStore.getState().allowanceInfo;
+      if (!allowance && fromToken.address !== 'native') {
+        allowance = await getAllowanceInfo(fromToken.address, fromToken.symbol, quote.allowanceTarget, quote.sellAmount, address, provider);
+      }
+      if (allowance?.needsApproval && !settings.autoApprove) {
+        setAllowanceInfo(allowance);
+        setNeedsApproval(true);
+        throw new Error(`Approve ${fromToken.symbol} first, then swap.`);
+      }
       if (settings.autoApprove && allowance?.needsApproval) {
         setStep('approve');
-        const approvalTx = await buildInfiniteApprovalTransaction(fromToken.address, quote.allowanceTarget, address, provider);
+        const approvalTx = await buildExactApproval(provider, fromToken.address, fromToken.symbol, quote.allowanceTarget, quote.sellAmount, address, enteredPin);
         const signedApproval = await signWithCard(approvalTx, enteredPin, 'approve');
         const approvalHash = await broadcastSigned(provider, signedApproval).catch((e) => {
           if (e instanceof BroadcastUncertainError) trackApproval(e.hash, fromToken.symbol);
@@ -533,7 +566,7 @@ export function SwapToken({
             takerAddress: address,
             chainId,
           });
-          if (!validateSwapQuote(fresh, sellWei.toString())) throw new Error("Couldn't refresh the quote after approval. Try again.");
+          if (!validateSwapQuote(fresh, { sellToken: fromToken.address, buyToken: toToken.address, sellAmount: sellWei.toString() })) throw new Error("Couldn't refresh the quote after approval. Try again.");
           setQuote(fresh);
           setToAmount(ethers.formatUnits(fresh.buyAmount, toDecimals));
           setQuoteAt(Date.now());
@@ -546,6 +579,7 @@ export function SwapToken({
       }
 
       setStep('prepare');
+      if (!validateSwapQuote(currentQuote, expected)) throw new Error("This quote no longer matches your swap. Get a new quote and try again.");
       const swapTx = await buildSwapTransaction(currentQuote, address, provider, chainId);
       const signed = await signWithCard(swapTx, enteredPin, 'sign');
       setStep('send');
@@ -577,8 +611,8 @@ export function SwapToken({
   };
 
   // ─── Derived display values ─────────────────────────────────────────────
-  const fromPrice = fromToken ? tokenPrices[fromToken.symbol] : undefined;
-  const toPrice = toToken ? tokenPrices[toToken.symbol] : undefined;
+  const fromPrice = fromToken ? tokenPrices[tokenKey(fromToken)] : undefined;
+  const toPrice = toToken ? tokenPrices[tokenKey(toToken)] : undefined;
   const fromUsd = pricingEnabled && fromPrice && amountValid ? parseFloat(fromAmount) * fromPrice : null;
   const toUsd = pricingEnabled && toPrice && quote && toAmount ? parseFloat(toAmount) * toPrice : null;
 
@@ -611,7 +645,7 @@ export function SwapToken({
     if (quote.totalNetworkFee) {
       try {
         const fee = ethers.formatEther(BigInt(quote.totalNetworkFee));
-        const nativePrice = tokenPrices[nativeSymbol];
+        const nativePrice = tokenPrices.native;
         networkFeeLabel = `≈ ${formatSwapBalance(fee)} ${nativeSymbol}${pricingEnabled && nativePrice ? ` (${usd(parseFloat(fee) * nativePrice)})` : ''}`;
       } catch {
         networkFeeLabel = null;
@@ -762,7 +796,7 @@ export function SwapToken({
             />
             <TokenChip
               token={fromToken}
-              image={fromToken ? images[fromToken.symbol.toUpperCase()] : undefined}
+              image={fromToken ? images[tokenKey(fromToken)] : undefined}
               onClick={() => setShowTokenSelector('from')}
               disabled={busy}
               label={fromToken ? `Change token to pay, currently ${fromToken.symbol}` : 'Select token to pay'}
@@ -810,7 +844,7 @@ export function SwapToken({
             </div>
             <TokenChip
               token={toToken}
-              image={toToken ? images[toToken.symbol.toUpperCase()] : undefined}
+              image={toToken ? images[tokenKey(toToken)] : undefined}
               onClick={() => setShowTokenSelector('to')}
               disabled={busy}
               label={toToken ? `Change token to receive, currently ${toToken.symbol}` : 'Select token to receive'}
@@ -883,12 +917,12 @@ export function SwapToken({
           )}
           {needsApproval && !isApproving && (
             <div className="sw-callout sw-callout-info">
-              First swap of {fromToken?.symbol}: approve it once, then swap. Each step is one tap of your Burner.
+              Approve this amount of {fromToken?.symbol}, then swap. Each step is one tap of your Burner.
             </div>
           )}
           {autoApproveNeeded && (
             <div className="sw-callout sw-callout-info">
-              This swap includes a one-time approval for {fromToken?.symbol}, so you&apos;ll tap your Burner twice.
+              This swap includes an approval for exactly this amount of {fromToken?.symbol}, so you&apos;ll tap your Burner twice.
             </div>
           )}
         </div>
@@ -1062,8 +1096,8 @@ export function SwapToken({
                 </p>
                 <p className="text-xs text-(--sw-muted) mt-1 leading-relaxed">
                   {settings.autoApprove
-                    ? 'Grants an unlimited allowance the first time you swap a token, so later swaps need one tap.'
-                    : 'Approves only the exact amount, before each swap that needs it.'}
+                    ? 'Approves the exact amount as part of the swap, so you enter your PIN once.'
+                    : 'Approves the exact amount as a separate step before each swap that needs it.'}
                 </p>
               </div>
               <button

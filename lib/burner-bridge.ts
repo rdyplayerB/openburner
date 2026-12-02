@@ -71,7 +71,13 @@ export async function connectToBridge(): Promise<void> {
     };
 
     ws.onmessage = (event: MessageEvent) => {
-      const msg: BridgeMessage = JSON.parse(event.data);
+      let msg: BridgeMessage;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== "object") return;
 
       if (msg.event === "handle_added") {
         currentHandle = msg.data.handle;
@@ -94,7 +100,7 @@ export async function connectToBridge(): Promise<void> {
             return;
           } else if (errorMsg.includes("NEEDS_CONSENT")) {
             // Open consent page in a new window for PIN entry
-            const consentUrl = `http://localhost:32868/consent?uid=${msg.uid}`;
+            const consentUrl = `http://localhost:32868/consent?uid=${encodeURIComponent(msg.uid)}`;
             window.open(consentUrl, "Burner PIN", "width=400,height=600");
             // Don't delete callback - wait for consent completion
             return;

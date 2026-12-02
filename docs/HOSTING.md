@@ -29,8 +29,8 @@ There are two ways to provide them, and they compose:
 
 Notes:
 - The three **server-only** keys are read inside API routes and **never shipped to the
-  browser**. Prefer `ZEROX_API_KEY` over the legacy `NEXT_PUBLIC_0X_API_KEY` for public
-  deploys (the latter ends up in the client bundle and can be scraped).
+  browser**. Prefer `ZEROX_API_KEY` over the legacy `NEXT_PUBLIC_0X_API_KEY` (still read
+  server-side as a fallback).
 - The WalletConnect project id is *designed* to be public/embeddable — exposing it is fine.
 - After setting envs on your host (Vercel, etc.), redeploy. Locally, restart the dev server.
 

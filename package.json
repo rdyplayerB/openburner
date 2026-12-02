@@ -2,6 +2,9 @@
   "name": "openburner",
   "version": "1.5.1",
   "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "NEXT_PUBLIC_APP_MODE=local next dev",
     "dev:hosted": "NEXT_PUBLIC_APP_MODE=hosted next dev",
@@ -18,18 +21,18 @@
   "dependencies": {
     "@arx-research/libhalo": "1.22.0",
     "@reown/walletkit": "1.6.0",
-    "@vercel/analytics": "^2.0.1",
+    "@vercel/analytics": "2.0.1",
     "@walletconnect/core": "2.26.0",
     "@walletconnect/utils": "2.26.0",
-    "@zxing/browser": "^0.2.1",
+    "@zxing/browser": "0.2.1",
     "ethers": "6.17.0",
-    "geist": "^1.9.2",
-    "lucide-react": "^1.74.0",
+    "geist": "1.9.2",
+    "lucide-react": "1.74.0",
     "next": "16.4.6",
-    "qrcode": "^1.5.4",
+    "qrcode": "1.5.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "zustand": "^5.1.0"
+    "zustand": "5.1.0"
   },
   "devDependencies": {
     "@ladle/react": "5.1.1",
@@ -48,6 +51,8 @@
   "overrides": {
     "next": {
       "postcss": "8.5.33"
-    }
+    },
+    "ws@7": "^7.5.14",
+    "ws@8": "^8.23.0"
   }
 }

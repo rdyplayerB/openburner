@@ -14,10 +14,6 @@ import { feeFields } from "./card/tx";
 import { getUserKey } from "./user-keys";
 import { log, errMsg } from "./log";
 
-// 0x Standard Swap API Configuration
-const ZEROX_API_BASE_URL = 'https://api.0x.org';
-const ZEROX_API_KEY = process.env.NEXT_PUBLIC_0X_API_KEY;
-
 // Default slippage tolerance (0.5%)
 const DEFAULT_SLIPPAGE_PERCENTAGE = 0.5;
 
@@ -164,10 +160,8 @@ function getHeaders(): HeadersInit {
     'Content-Type': 'application/json',
   };
 
-  // User-entered key (this browser) takes precedence over the build env var.
-  const key = getUserKey('zerox') || ZEROX_API_KEY;
+  const key = getUserKey('zerox');
   if (key) {
-    headers['0x-api-key'] = key;
     headers['x-0x-key'] = key; // forwarded to the /api/swap/quote proxy
   }
 
@@ -484,52 +478,42 @@ export async function submitSwapTransaction(
   }
 }
 
-/**
- * Validate a swap quote
- */
-export function validateSwapQuote(quote: SwapQuote, expectedSellAmount?: string, expectedBuyAmount?: string): boolean {
+const ALLOWANCE_HOLDERS = new Set([
+  '0x0000000000001ff3684f28c67538d4d072c22734',
+  '0x0000000000005e88410ccdfade4a5efae4b49562',
+  '0x000000000000175a8b9bc6d539b3708eed92ea6c',
+]);
+
+export interface ExpectedSwap {
+  sellToken: string;
+  buyToken: string;
+  sellAmount: string;
+}
+
+export function validateSwapQuote(quote: SwapQuote, expected: ExpectedSwap): boolean {
   try {
-    // Log the full quote for debugging
-    
-    // Check required fields - be more flexible with field names
-    const hasSellToken = quote.sellToken || quote.sellTokenAddress;
-    const hasBuyToken = quote.buyToken || quote.buyTokenAddress;
-    const hasTo = quote.to || quote.toAddress;
-    const hasData = quote.data || quote.callData;
-    
-    // Check liquidity availability first
-    if (quote.liquidityAvailable === false) {
-      return false;
-    }
-    
-    // Check if we have the basic structure
-    if (!quote.sellAmount || !quote.buyAmount) {
-      return false;
-    }
-    
-    // Check if we have transaction data (using the actual API structure)
-    if (!quote.transaction || !quote.transaction.to || !quote.transaction.data) {
-      return false;
-    }
+    if (!quote || quote.liquidityAvailable === false) return false;
+    const tx = quote.transaction;
+    if (!tx || !ethers.isAddress(tx.to) || !ethers.isHexString(tx.data) || tx.data.length <= 2) return false;
+    if (BigInt(tx.gas) <= 0n) return false;
 
-    // Check for reasonable values
-    if (quote.sellAmount === '0' || quote.buyAmount === '0') {
-      return false;
-    }
+    const sellAmount = BigInt(expected.sellAmount);
+    if (sellAmount <= 0n || BigInt(quote.sellAmount) !== sellAmount || BigInt(quote.buyAmount) <= 0n) return false;
 
-    // Check for valid numeric amounts
-    const sellAmountNum = BigInt(quote.sellAmount);
-    const buyAmountNum = BigInt(quote.buyAmount);
-    
-    if (sellAmountNum <= 0n || buyAmountNum <= 0n) {
-      return false;
-    }
+    const sameToken = (actual: unknown, wanted: string) =>
+      typeof actual === 'string' && actual.toLowerCase() === convertNativeToZeroXFormat(wanted).toLowerCase();
+    if (!sameToken(quote.sellToken, expected.sellToken) || !sameToken(quote.buyToken, expected.buyToken)) return false;
 
-    // Log successful validation for debugging
+    const value = BigInt(tx.value || 0);
+    if (expected.sellToken === 'native') return value > 0n && value <= sellAmount;
 
-    return true;
-  } catch (error) {
-    log.error('❌ [Quote] Validation failed:', errMsg(error));
+    return (
+      value === 0n &&
+      ALLOWANCE_HOLDERS.has(tx.to.toLowerCase()) &&
+      typeof quote.allowanceTarget === 'string' &&
+      ALLOWANCE_HOLDERS.has(quote.allowanceTarget.toLowerCase())
+    );
+  } catch {
     return false;
   }
 }
