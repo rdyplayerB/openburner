@@ -61,10 +61,11 @@ async function increment(key: string, windowMs: number): Promise<number> {
 }
 
 function clientIp(req: NextRequest): string {
-  // On Vercel these headers are set by the edge and can't be spoofed by the client.
-  const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0].trim();
-  return req.headers.get("x-real-ip") || "unknown";
+  const ip =
+    req.headers.get("x-real-ip") ||
+    req.headers.get("x-forwarded-for")?.split(",")[0] ||
+    "unknown";
+  return ip.trim().slice(0, 64) || "unknown";
 }
 
 function tooMany(retryAfterSec: number, message = "Rate limit exceeded. Please slow down."): NextResponse {
