@@ -79,18 +79,6 @@ async function buildApprove(
 }
 
 /**
- * Build an infinite approval transaction (approve max uint256)
- */
-export async function buildInfiniteApprovalTransaction(
-  tokenAddress: string,
-  spender: string,
-  owner: string,
-  provider: ethers.Provider
-): Promise<ethers.TransactionRequest> {
-  return buildApprove(tokenAddress, spender, ethers.MaxUint256, owner, provider);
-}
-
-/**
  * Build an approval for exactly `amount` base units.
  */
 export async function buildSpecificApprovalTransaction(

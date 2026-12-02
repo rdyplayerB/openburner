@@ -9,7 +9,7 @@ import { useSwapStore, SwapTokenInfo } from '../store/swap-store';
 import { recordActivity, settleActivity } from '../store/activity-store';
 import { setCardPhase } from '../store/signing-store';
 import { getSwapQuote, buildSwapTransaction, validateSwapQuote, getPriceImpactWarning, type SwapQuote } from '../lib/swap-api';
-import { getAllowanceInfo, buildInfiniteApprovalTransaction, buildSpecificApprovalTransaction } from '../lib/token-allowance';
+import { getAllowanceInfo, buildSpecificApprovalTransaction } from '../lib/token-allowance';
 import { getAppConfig } from '../lib/config/environment';
 import { TokenSelector } from './token-selector';
 import { PinInput } from './pin-input';
@@ -520,7 +520,7 @@ export function SwapToken({
       }
       if (settings.autoApprove && allowance?.needsApproval) {
         setStep('approve');
-        const approvalTx = await buildInfiniteApprovalTransaction(fromToken.address, quote.allowanceTarget, address, provider);
+        const approvalTx = await buildSpecificApprovalTransaction(fromToken.address, quote.allowanceTarget, quote.sellAmount, address, provider);
         const signedApproval = await signWithCard(approvalTx, enteredPin, 'approve');
         const approvalHash = await broadcastSigned(provider, signedApproval).catch((e) => {
           if (e instanceof BroadcastUncertainError) trackApproval(e.hash, fromToken.symbol);
@@ -895,12 +895,12 @@ export function SwapToken({
           )}
           {needsApproval && !isApproving && (
             <div className="sw-callout sw-callout-info">
-              First swap of {fromToken?.symbol}: approve it once, then swap. Each step is one tap of your Burner.
+              Approve this amount of {fromToken?.symbol}, then swap. Each step is one tap of your Burner.
             </div>
           )}
           {autoApproveNeeded && (
             <div className="sw-callout sw-callout-info">
-              This swap includes a one-time approval for {fromToken?.symbol}, so you&apos;ll tap your Burner twice.
+              This swap includes an approval for exactly this amount of {fromToken?.symbol}, so you&apos;ll tap your Burner twice.
             </div>
           )}
         </div>
@@ -1074,8 +1074,8 @@ export function SwapToken({
                 </p>
                 <p className="text-xs text-(--sw-muted) mt-1 leading-relaxed">
                   {settings.autoApprove
-                    ? 'Grants an unlimited allowance the first time you swap a token, so later swaps need one tap.'
-                    : 'Approves only the exact amount, before each swap that needs it.'}
+                    ? 'Approves the exact amount as part of the swap, so you enter your PIN once.'
+                    : 'Approves the exact amount as a separate step before each swap that needs it.'}
                 </p>
               </div>
               <button
