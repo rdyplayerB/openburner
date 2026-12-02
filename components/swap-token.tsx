@@ -9,7 +9,7 @@ import { useSwapStore, SwapTokenInfo } from '../store/swap-store';
 import { recordActivity, settleActivity } from '../store/activity-store';
 import { setCardPhase } from '../store/signing-store';
 import { getSwapQuote, buildSwapTransaction, validateSwapQuote, getPriceImpactWarning, type SwapQuote } from '../lib/swap-api';
-import { getAllowanceInfo, buildSpecificApprovalTransaction } from '../lib/token-allowance';
+import { getAllowanceInfo, buildSpecificApprovalTransaction, buildRevokeAllowanceTransaction } from '../lib/token-allowance';
 import { getAppConfig } from '../lib/config/environment';
 import { TokenSelector } from './token-selector';
 import { PinInput } from './pin-input';
@@ -447,6 +447,28 @@ export function SwapToken({
     settleActivity(hash, { status: ok ? 'success' : 'failed' });
   };
 
+  const buildExactApproval = async (provider: ethers.Provider, token: string, symbol: string, spender: string, amount: string, owner: string, pin: string) => {
+    const build = () => buildSpecificApprovalTransaction(token, spender, amount, owner, provider);
+    try {
+      return await build();
+    } catch (error) {
+      const info = await getAllowanceInfo(token, symbol, spender, amount, owner, provider);
+      if (info.currentAllowance === '0') throw error;
+      showToast(`Resetting your ${symbol} approval first…`, 'info');
+      const resetTx = await buildRevokeAllowanceTransaction(token, spender, owner, provider);
+      const signedReset = await signWithCard(resetTx, pin, 'approve');
+      const resetHash = await broadcastSigned(provider, signedReset).catch((e) => {
+        if (e instanceof BroadcastUncertainError) trackApproval(e.hash, symbol);
+        throw e;
+      });
+      trackApproval(resetHash, symbol);
+      const resetReceipt = await provider.waitForTransaction(resetHash);
+      settleApproval(resetHash, resetReceipt?.status !== 0);
+      if (resetReceipt?.status === 0) throw new Error('Resetting the approval failed on-chain. Try again.');
+      return build();
+    }
+  };
+
   // Manual approval (auto-approve off): exact amount.
   const handleApprovalPinSubmit = async (enteredPin: string) => {
     if (!quote || !fromToken || !address || !rpcUrl || !keySlot || isApproving) return;
@@ -456,7 +478,7 @@ export function SwapToken({
     try {
       const provider = getProvider(chainId, rpcUrl);
       setStep('prepare');
-      const approvalTx = await buildSpecificApprovalTransaction(fromToken.address, quote.allowanceTarget, quote.sellAmount, address, provider);
+      const approvalTx = await buildExactApproval(provider, fromToken.address, fromToken.symbol, quote.allowanceTarget, quote.sellAmount, address, enteredPin);
       const signed = await signWithCard(approvalTx, enteredPin, 'approve');
       setStep('send-approval');
       hash = await broadcastSigned(provider, signed).catch((e) => {
@@ -520,7 +542,7 @@ export function SwapToken({
       }
       if (settings.autoApprove && allowance?.needsApproval) {
         setStep('approve');
-        const approvalTx = await buildSpecificApprovalTransaction(fromToken.address, quote.allowanceTarget, quote.sellAmount, address, provider);
+        const approvalTx = await buildExactApproval(provider, fromToken.address, fromToken.symbol, quote.allowanceTarget, quote.sellAmount, address, enteredPin);
         const signedApproval = await signWithCard(approvalTx, enteredPin, 'approve');
         const approvalHash = await broadcastSigned(provider, signedApproval).catch((e) => {
           if (e instanceof BroadcastUncertainError) trackApproval(e.hash, fromToken.symbol);
