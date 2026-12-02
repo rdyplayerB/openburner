@@ -470,10 +470,13 @@ export function SendToken({
       const provider = getProvider(chainId, rpcUrl);
       const call = buildCall(to, amountWei);
       const [estimate, feeData, nativeBal] = await Promise.all([
-        provider.estimateGas({ ...call, from: address }).catch((err) => {
+        provider.estimateGas({ ...call, from: address }).catch(async (err) => {
           // A plain native transfer to an EOA always costs 21000 on L1-style chains.
           // A revert means the recipient contract refuses it: don't send anyway.
-          if (isNative && err?.code !== "INSUFFICIENT_FUNDS" && err?.code !== "CALL_EXCEPTION") return 21000n;
+          if (isNative && err?.code !== "INSUFFICIENT_FUNDS" && err?.code !== "CALL_EXCEPTION") {
+            const code = await provider.getCode(to).catch(() => null);
+            if (code === "0x") return 21000n;
+          }
           throw err;
         }),
         provider.getFeeData(),

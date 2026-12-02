@@ -261,7 +261,7 @@ NEXT_PUBLIC_APP_MODE=local
 
 # --- Local development ---
 # Pricing is always on in local mode. The server-side keys below work locally too.
-NEXT_PUBLIC_0X_API_KEY=your_0x_api_key_here          # token swaps (legacy: ends up in the client bundle; prefer ZEROX_API_KEY)
+NEXT_PUBLIC_0X_API_KEY=your_0x_api_key_here          # token swaps (legacy fallback, read server-side; prefer ZEROX_API_KEY)
 
 # --- Hosted deployment (server-side keys; kept secret, proxied) ---
 NEXT_PUBLIC_PRICING_ENABLED=true                     # turns pricing on in hosted mode

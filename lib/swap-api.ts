@@ -14,10 +14,6 @@ import { feeFields } from "./card/tx";
 import { getUserKey } from "./user-keys";
 import { log, errMsg } from "./log";
 
-// 0x Standard Swap API Configuration
-const ZEROX_API_BASE_URL = 'https://api.0x.org';
-const ZEROX_API_KEY = process.env.NEXT_PUBLIC_0X_API_KEY;
-
 // Default slippage tolerance (0.5%)
 const DEFAULT_SLIPPAGE_PERCENTAGE = 0.5;
 
@@ -164,10 +160,8 @@ function getHeaders(): HeadersInit {
     'Content-Type': 'application/json',
   };
 
-  // User-entered key (this browser) takes precedence over the build env var.
-  const key = getUserKey('zerox') || ZEROX_API_KEY;
+  const key = getUserKey('zerox');
   if (key) {
-    headers['0x-api-key'] = key;
     headers['x-0x-key'] = key; // forwarded to the /api/swap/quote proxy
   }
 
