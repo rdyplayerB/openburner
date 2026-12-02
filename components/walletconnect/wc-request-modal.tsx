@@ -82,6 +82,7 @@ function RequestSheet({ request }: { request: any }) {
   const [acknowledged, setAcknowledged] = useState(false);
   const [tokens, setTokens] = useState<Record<string, TokenMeta>>({});
   const [metaDone, setMetaDone] = useState(false);
+  const [armed, setArmed] = useState(false);
 
   const { method, params } = request.params.request;
   const chainId = parseCaipChainId(request.params.chainId);
@@ -122,6 +123,11 @@ function RequestSheet({ request }: { request: any }) {
     };
     // Keyed on the token list itself, so metadata arriving doesn't refetch.
   }, [chainId, lookupKey]);
+
+  useEffect(() => {
+    const t = setTimeout(() => setArmed(true), 600);
+    return () => clearTimeout(t);
+  }, []);
 
   const unsupported = decoded.kind === "unsupported";
   const danger = hasDanger(decoded, verify.status);
@@ -174,7 +180,7 @@ function RequestSheet({ request }: { request: any }) {
       : "Approve";
   // Hold the summary until token names are known (max ~6s), so amounts don't flash raw units.
   const loadingSummary = decoded.tokenAddresses.length > 0 && !metaDone;
-  const blocked = busy || loadingSummary || (danger && !acknowledged);
+  const blocked = !armed || busy || loadingSummary || (danger && !acknowledged);
   const message =
     decoded.kind === "siwe" || (decoded.kind === "message" && !decoded.risks.some((r) => r.code === "unreadable")) ? decoded.raw : null;
   const showRaw = !message && decoded.raw && decoded.raw !== "[]";

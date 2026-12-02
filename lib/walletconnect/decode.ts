@@ -75,8 +75,8 @@ export function knownContractName(address?: string | null): string | null {
 
 // ─── Formatting helpers ──────────────────────────────────────────────────────
 
-const UNLIMITED_256 = 2n ** 255n;
-const UNLIMITED_160 = 2n ** 159n;
+const UNLIMITED_256 = 2n ** 128n;
+const UNLIMITED_160 = 2n ** 128n;
 
 export function shortAddr(address: unknown): string {
   const a = typeof address === "string" ? address : String(address ?? "");
@@ -415,7 +415,7 @@ function decodeTransaction(ctx: DecodeContext): DecodedRequest {
   facts.push(addressFact("Contract", to));
   facts.push({ label: "Function", value: selector, mono: true });
   risks.push({
-    level: "info",
+    level: "warn",
     code: "unknown-call",
     message: `OpenBurner can't read this contract call. Only approve it if you trust ${ctx.dappName || "this dApp"}.`,
   });

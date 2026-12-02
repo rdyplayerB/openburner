@@ -178,7 +178,8 @@ export async function executeRequest(request: any, opts: ExecuteOptions = {}): P
           useWalletStore.getState().setChain(target, preset.rpcUrl, preset.name);
           return null;
         }
-        const existing = JSON.parse(localStorage.getItem("customRPCs") || "{}");
+        const stored = JSON.parse(localStorage.getItem("customRPCs") || "{}");
+        const existing = stored && typeof stored === "object" ? stored : {};
         const saved = existing[String(target)];
         if (saved && typeof saved.rpcUrl === "string" && saved.rpcUrl) {
           if (account) await addChainToSessions(target, account);

@@ -43,6 +43,12 @@ describe("ERC-20 approve", () => {
     expect(d.tokenAddresses).toContain(USDC);
   });
 
+  it("flags near-maximum approvals as unlimited", () => {
+    const d = tx(erc.encodeFunctionData("approve", [SPENDER, 2n ** 200n]));
+    expect(d.action).toBe("Approve unlimited USDC");
+    expect(d.risks.find((r) => r.code === "unlimited")?.level).toBe("warn");
+  });
+
   it("describes an exact approval without an unlimited flag", () => {
     const d = tx(erc.encodeFunctionData("approve", [SPENDER, 25_500_000n]));
     expect(d.action).toBe("Approve 25.5 USDC");
@@ -97,6 +103,12 @@ describe("unknown contract calls", () => {
     expect(d.action).toBe("Contract interaction");
     expect(d.facts.find((f) => f.label === "Function")?.value).toBe("0xdeadbeef");
     expect(d.risks.find((r) => r.code === "value-to-contract")?.message).toContain("0.5 ETH");
+  });
+
+  it("warns about an unreadable call without requiring acknowledgement", () => {
+    const d = tx("0xdeadbeef00000000000000000000000000000000000000000000000000000001", { to: NFT });
+    expect(d.risks.find((r) => r.code === "unknown-call")?.level).toBe("warn");
+    expect(hasDanger(d, "none")).toBe(false);
   });
 
   it("refuses a transaction that names another sender", () => {
