@@ -260,7 +260,7 @@ export async function getTokenImage(token: IconToken): Promise<string | null> {
   // 3. Symbol search (results carry `large`/`thumb`, not `image`)
   const search = await fetchJson(proxyUrl("search", `query=${encodeURIComponent(symbol)}`));
   const coins: Array<CoinGeckoToken & { large?: string; thumb?: string }> = search?.coins || [];
-  const match = coins.find((c) => c.symbol?.toLowerCase() === symbol.toLowerCase()) || coins[0];
+  const match = coins.find((c) => c.symbol?.toLowerCase() === symbol.toLowerCase());
   const url = match?.large ? smallVariant(match.large) : match?.thumb;
   if (url) return save(url);
 
