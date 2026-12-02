@@ -18,6 +18,7 @@ const securityHeaders = [
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  output: process.env.NEXT_OUTPUT === 'standalone' ? 'standalone' : undefined,
   // The version shown in Settings comes from package.json.
   env: { NEXT_PUBLIC_APP_VERSION: version },
   // Pin the workspace root (a parent directory also has a lockfile)
