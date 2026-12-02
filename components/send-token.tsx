@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo, useRef, type RefObject } from "react";
 import { ethers } from "ethers";
-import { feeFields } from "@/lib/card/tx";
+import { feeFields, reviewStillHolds, REVIEW_CHANGED_MESSAGE } from "@/lib/card/tx";
 import { useWalletStore } from "@/store/wallet-store";
 import { PinInput } from "./pin-input";
 import { X, ArrowLeft, Loader2, ChevronDown, ArrowUpDown, ClipboardPaste } from "lucide-react";
@@ -45,6 +45,7 @@ interface Review {
   gasLimit: bigint;
   /** Worst-case fee in native wei (gasLimit × max fee). */
   feeWei: bigint;
+  chainId: number;
 }
 
 /** Keep a typed amount to digits and one dot. Returns null for anything else. */
@@ -499,6 +500,7 @@ export function SendToken({
         amountWei,
         gasLimit,
         feeWei,
+        chainId,
       });
     } catch (err: any) {
       setError(friendlyTxError(err, nativeSymbol));
@@ -519,13 +521,20 @@ export function SendToken({
         provider.getTransactionCount(address, "pending"),
         provider.getFeeData(),
       ]);
+      const fees = feeFields(chainId, feeData);
+      if (!reviewStillHolds(review, chainId, fees)) {
+        setShowPinInput(false);
+        setReview(null);
+        setError(REVIEW_CHANGED_MESSAGE);
+        return;
+      }
       const call = buildCall(review.to, review.amountWei);
       const transaction: ethers.TransactionRequest = {
         ...call,
         nonce,
         chainId,
         gasLimit: review.gasLimit,
-        ...feeFields(chainId, feeData),
+        ...fees,
       };
 
       setSignStep("sign");

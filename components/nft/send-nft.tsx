@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { ethers } from "ethers";
-import { feeFields } from "@/lib/card/tx";
+import { feeFields, reviewStillHolds, REVIEW_CHANGED_MESSAGE } from "@/lib/card/tx";
 import { useWalletStore } from "@/store/wallet-store";
 import { recordActivity, settleActivity } from "@/store/activity-store";
 import { PinInput } from "../pin-input";
@@ -35,6 +35,7 @@ interface Review {
   data: string;
   gasLimit: bigint;
   feeWei: bigint;
+  chainId: number;
 }
 
 type View = "form" | "review" | "confirming" | "done" | "failed" | "pending";
@@ -114,7 +115,7 @@ export function SendNft({
         setError(`You need about ${formatTokenBalance(ethers.formatEther(feeWei))} ${nativeSymbol} to pay the network fee.`);
         return;
       }
-      setReview({ to, ens: recipient.ensName, quantity: amount, data, gasLimit, feeWei });
+      setReview({ to, ens: recipient.ensName, quantity: amount, data, gasLimit, feeWei, chainId });
       setView("review");
     } catch (err: any) {
       setError(friendlyTxError(err, nativeSymbol));
@@ -154,8 +155,16 @@ export function SendNft({
         provider.getTransactionCount(address, "pending"),
         provider.getFeeData(),
       ]);
+      const fees = feeFields(chainId, feeData);
+      if (!reviewStillHolds(review, chainId, fees)) {
+        setShowPinInput(false);
+        setReview(null);
+        setView("form");
+        setError(REVIEW_CHANGED_MESSAGE);
+        return;
+      }
       const base = { to: nft.contractAddress, value: 0n, data: review.data, nonce, chainId, gasLimit: review.gasLimit };
-      const transaction: ethers.TransactionRequest = { ...base, ...feeFields(chainId, feeData) };
+      const transaction: ethers.TransactionRequest = { ...base, ...fees };
 
       setSignStep("sign");
       const { signTransactionSmart } = await import("@/lib/smart-signer");

@@ -18,6 +18,20 @@ export function feeFields(chainId: number | bigint, fee: ethers.FeeData): FeeFie
   return { type: 2, maxFeePerGas: fee.maxFeePerGas, maxPriorityFeePerGas: fee.maxPriorityFeePerGas };
 }
 
+export function maxFeeWei(gasLimit: bigint, fee: FeeFields): bigint {
+  return gasLimit * BigInt(fee.maxFeePerGas ?? fee.gasPrice ?? 0);
+}
+
+export const REVIEW_CHANGED_MESSAGE = "The network or its fee changed since you reviewed this. Review it again.";
+
+export function reviewStillHolds(
+  review: { chainId: number; gasLimit: bigint; feeWei: bigint },
+  chainId: number,
+  fee: FeeFields
+): boolean {
+  return review.chainId === chainId && maxFeeWei(review.gasLimit, fee) <= review.feeWei * 2n;
+}
+
 /** Build the unsigned transaction the card will sign. */
 export function buildUnsignedTx(transaction: ethers.TransactionRequest): ethers.Transaction {
   // Legacy (type 0) when asked for, when only a gasPrice is given, and always on Base.
