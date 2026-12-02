@@ -110,7 +110,18 @@ export function parseTypedDataParams(params: unknown, account: string | null | u
       `The request is labelled "${String(json.primaryType)}" but would sign "${primaryType}". OpenBurner won't sign mislabelled data.`
     );
   }
-  return { domain: domain || {}, types: cleanTypes, message, primaryType, json };
+  const declared = pruneToTypes(cleanTypes, primaryType, message);
+  return { domain: domain || {}, types: cleanTypes, message: declared, primaryType, json: { ...json, message: declared } };
+}
+
+function pruneToTypes(types: Record<string, ethers.TypedDataField[]>, type: string, value: any): any {
+  const array = type.match(/^(.*)\[\d*\]$/);
+  if (array) return Array.isArray(value) ? value.map((v) => pruneToTypes(types, array[1], v)) : value;
+  const fields = Object.prototype.hasOwnProperty.call(types, type) ? types[type] : null;
+  if (!fields || !value || typeof value !== "object") return value;
+  const out: Record<string, any> = {};
+  for (const field of fields) out[field.name] = pruneToTypes(types, field.type, value[field.name]);
+  return out;
 }
 
 // ─── eth_sendTransaction / eth_signTransaction ───────────────────────────────

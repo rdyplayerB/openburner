@@ -206,14 +206,14 @@ function decodeTransaction(ctx: DecodeContext): DecodedRequest {
   const risks: RiskFlag[] = [];
   const tokenAddresses: string[] = [];
   const raw = JSON.stringify(tx, null, 2);
-  const hasData = data && data !== "0x" && data.length >= 10;
+  const hasData = data !== "0x";
 
   if (ctx.account && typeof tx.from === "string" && tx.from.toLowerCase() !== ctx.account.toLowerCase()) {
-    risks.push({
-      level: "warn",
-      code: "from-mismatch",
-      message: `This transaction names a different sender (${shortAddr(tx.from)}) than your wallet.`,
-    });
+    return refused(
+      "This transaction is for a different account",
+      `It names ${shortAddr(tx.from)} as the sender, not the card you connected.`,
+      ctx.params
+    );
   }
 
   const valueRisk = () => {
@@ -457,7 +457,7 @@ function decodeTypedData(ctx: DecodeContext): DecodedRequest {
   const commonRisks = () => {
     if (domainChain !== null && domainChain !== ctx.chainId) {
       risks.push({
-        level: "warn",
+        level: "danger",
         code: "chain-mismatch",
         message: `This signature is for ${chainLabel(ctx, domainChain)}, but the request came in on ${chainLabel(ctx, ctx.chainId)}.`,
       });
@@ -575,6 +575,11 @@ function decodeTypedData(ctx: DecodeContext): DecodedRequest {
   if (domainName) facts.push({ label: "App", value: domainName });
   if (primaryType) facts.push({ label: "Type", value: primaryType });
   if (verifyingContract) facts.push(addressFact("Contract", verifyingContract));
+  risks.push({
+    level: "warn",
+    code: "unknown-typed",
+    message: `OpenBurner can't summarise this request. Read the raw data, and only sign it if you trust ${ctx.dappName || "this dApp"}.`,
+  });
   commonRisks();
   return {
     kind: "typed",
@@ -676,7 +681,8 @@ function decodePersonalSign(ctx: DecodeContext): DecodedRequest {
 
   const siwe = parseSiwe(text);
   if (siwe) {
-    const host = hostOf(ctx.verifiedOrigin) ?? hostOf(ctx.dappUrl);
+    const verifiedHost = hostOf(ctx.verifiedOrigin);
+    const host = verifiedHost ?? hostOf(ctx.dappUrl);
     facts.push({ label: "Website", value: siwe.domain });
     facts.push(addressFact("Account", siwe.address));
     if (siwe.chainId !== undefined) facts.push({ label: "Network", value: chainLabel(ctx, siwe.chainId) });
@@ -694,6 +700,12 @@ function decodePersonalSign(ctx: DecodeContext): DecodedRequest {
         level: "danger",
         code: "siwe-domain-mismatch",
         message: `This sign-in is for ${siwe.domain}, but the request came from ${host}. It could be a phishing site.`,
+      });
+    } else if (!verifiedHost) {
+      risks.push({
+        level: "warn",
+        code: "siwe-unverified-origin",
+        message: `OpenBurner couldn't confirm this request really comes from ${host}.`,
       });
     }
     if (ctx.account && siwe.address.toLowerCase() !== ctx.account.toLowerCase()) {

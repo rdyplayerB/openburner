@@ -80,6 +80,45 @@ describe("typed data params", () => {
   });
 });
 
+describe("typed data undeclared fields", () => {
+  const permit = {
+    primaryType: "Permit",
+    domain: { name: "USD Coin", version: "2", chainId: 1, verifyingContract: USDC },
+    types: {
+      Permit: [
+        { name: "owner", type: "address" },
+        { name: "spender", type: "address" },
+        { name: "value", type: "uint256" },
+        { name: "nonce", type: "uint256" },
+        { name: "deadline", type: "uint256" },
+      ],
+    },
+    message: { owner: ME, spender: OTHER, value: ethers.MaxUint256.toString(), nonce: 0, deadline: 1900000000, allowed: false, expiry: 1 },
+  };
+
+  it("drops message keys the signature doesn't cover", () => {
+    const parsed = parseTypedDataParams([ME, JSON.stringify(permit)], ME);
+    expect(Object.keys(parsed.message).sort()).toEqual(["deadline", "nonce", "owner", "spender", "value"]);
+    expect(parsed.json.message.allowed).toBeUndefined();
+  });
+
+  it("shows the signed amount, not an undeclared `allowed` flag", () => {
+    const decoded = decodeRequest({ method: "eth_signTypedData_v4", params: [ME, JSON.stringify(permit)], chainId: 1, account: ME });
+    expect(decoded.risks.some((r) => r.code === "unlimited")).toBe(true);
+    expect(decoded.action).not.toMatch(/Approve 0 /);
+  });
+
+  it("prunes nested structs and arrays", () => {
+    const nested = {
+      domain: { name: "App", chainId: 1 },
+      types: { Outer: [{ name: "items", type: "Inner[]" }], Inner: [{ name: "a", type: "uint256" }] },
+      message: { items: [{ a: 1, hidden: 2 }], extra: true },
+    };
+    const parsed = parseTypedDataParams([ME, nested], ME);
+    expect(parsed.message).toEqual({ items: [{ a: 1 }] });
+  });
+});
+
 describe("personal_sign params", () => {
   it("signs the parameter that isn't the account, in either order", () => {
     expect(parsePersonalSignParams(["0x68656c6c6f", ME], ME)).toBe("0x68656c6c6f");

@@ -99,9 +99,15 @@ describe("unknown contract calls", () => {
     expect(d.risks.find((r) => r.code === "value-to-contract")?.message).toContain("0.5 ETH");
   });
 
-  it("warns when the transaction names another sender", () => {
+  it("refuses a transaction that names another sender", () => {
     const d = tx("0x", { to: SPENDER, from: SPENDER, value: "1" });
-    expect(d.risks.some((r) => r.code === "from-mismatch")).toBe(true);
+    expect(d.kind).toBe("unsupported");
+    expect(d.risks.find((r) => r.code === "refused")?.level).toBe("danger");
+  });
+
+  it("treats short calldata as a contract call, not a plain send", () => {
+    const d = tx("0xabcd", { to: SPENDER, value: "1" });
+    expect(d.action).toBe("Contract interaction");
   });
 });
 
@@ -203,13 +209,14 @@ describe("typed data", () => {
 const siweText = (domain: string, address = ME) =>
   `${domain} wants you to sign in with your Ethereum account:\n${address}\n\nSign in to the app.\n\nURI: https://${domain}\nVersion: 1\nChain ID: 1\nNonce: abc123\nIssued At: 2026-10-11T12:00:00Z`;
 
-function personal(message: string, dappUrl?: string) {
+function personal(message: string, dappUrl?: string, verifiedOrigin?: string) {
   return decodeRequest({
     method: "personal_sign",
     params: [ethers.hexlify(ethers.toUtf8Bytes(message)), ME],
     chainId: 1,
     account: ME,
     dappUrl,
+    verifiedOrigin,
     dappName: "Test dApp",
   });
 }
@@ -224,10 +231,15 @@ describe("personal_sign and SIWE", () => {
   });
 
   it("accepts a sign-in for the dApp's own domain", () => {
-    const d = personal(siweText("app.example.com"), "https://app.example.com");
+    const d = personal(siweText("app.example.com"), "https://app.example.com", "https://app.example.com");
     expect(d.kind).toBe("siwe");
     expect(d.action).toBe("Sign in to app.example.com");
     expect(d.risks).toHaveLength(0);
+  });
+
+  it("warns when the sign-in domain only matches a self-reported URL", () => {
+    const d = personal(siweText("app.example.com"), "https://app.example.com");
+    expect(d.risks.map((r) => r.code)).toEqual(["siwe-unverified-origin"]);
   });
 
   it("flags a SIWE domain mismatch as high risk", () => {

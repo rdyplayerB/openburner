@@ -16,7 +16,6 @@ import { getChainName, getChainInfo, getRpcForChain, parseCaipChainId, requiresS
 import {
   decodeRequest,
   hasDanger,
-  parseSiwe,
   verifyStatus,
   type DecodedRequest,
   type Fact,
@@ -101,13 +100,13 @@ function RequestSheet({ request }: { request: any }) {
         chainId,
         account,
         dappUrl: meta.url,
-        verifiedOrigin: verify.origin,
+        verifiedOrigin: verify.status === "verified" || verify.status === "mismatch" ? verify.origin : undefined,
         dappName: meta.name,
         nativeSymbol: getChainInfo(chainId)?.currency || "ETH",
         tokens,
         chainName: getChainName,
       }),
-    [method, params, chainId, account, meta.url, verify.origin, meta.name, tokens]
+    [method, params, chainId, account, meta.url, verify.origin, verify.status, meta.name, tokens]
   );
 
   // Look up token symbols/decimals once, so amounts read "25 USDC" not raw units.
@@ -176,8 +175,8 @@ function RequestSheet({ request }: { request: any }) {
   // Hold the summary until token names are known (max ~6s), so amounts don't flash raw units.
   const loadingSummary = decoded.tokenAddresses.length > 0 && !metaDone;
   const blocked = busy || loadingSummary || (danger && !acknowledged);
-  const message = decoded.kind === "message" && !decoded.risks.some((r) => r.code === "unreadable") ? decoded.raw : null;
-  const siweStatement = decoded.kind === "siwe" ? parseSiwe(decoded.raw)?.statement ?? null : null;
+  const message =
+    decoded.kind === "siwe" || (decoded.kind === "message" && !decoded.risks.some((r) => r.code === "unreadable")) ? decoded.raw : null;
   const showRaw = !message && decoded.raw && decoded.raw !== "[]";
 
   return (
@@ -237,12 +236,6 @@ function RequestSheet({ request }: { request: any }) {
               <RiskCallout key={r.code} risk={r} />
             ))}
           </div>
-        )}
-
-        {siweStatement && (
-          <p className="mt-4 text-sm text-(--sw-ink) bg-(--sw-fill) rounded-xl px-3.5 py-3 leading-relaxed">
-            {siweStatement}
-          </p>
         )}
 
         {message !== null && (

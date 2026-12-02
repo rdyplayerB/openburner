@@ -34,6 +34,8 @@ import {
   RequestParamsError,
 } from "./params";
 
+const MAX_UNESTIMATED_GAS = 1_000_000n;
+
 export class RpcError extends Error {
   code: number;
   constructor(code: number, message: string) {
@@ -107,6 +109,9 @@ export async function executeRequest(request: any, opts: ExecuteOptions = {}): P
 
         const tx = parseTxParams(params);
         if (!account) throw new RpcError(4100, "No wallet connected.");
+        if (tx.from && tx.from.toLowerCase() !== account.toLowerCase()) {
+          throw new RpcError(4100, "This transaction is for a different account.");
+        }
         const provider = getProvider(requestChainId, rpcUrl);
         // Always the connected card's account (the signer refuses any other).
         const from = account;
@@ -116,14 +121,15 @@ export async function executeRequest(request: any, opts: ExecuteOptions = {}): P
         );
 
         // Gas: use dApp-provided limit or estimate (+20%).
+        const est = await rpcRateLimiter
+          .makeRequest(async () => provider.estimateGas({ from, to: tx.to, data: tx.data, value: tx.value }))
+          .catch(() => null);
         let gasLimit: bigint;
         if (tx.gas) {
-          gasLimit = tx.gas;
+          const cap = est ? est * 3n : MAX_UNESTIMATED_GAS;
+          gasLimit = tx.gas < cap ? tx.gas : cap;
         } else {
-          const est = await rpcRateLimiter
-            .makeRequest(async () => provider.estimateGas({ from, to: tx.to, data: tx.data, value: tx.value }))
-            .catch(() => 100000n);
-          gasLimit = (est * 120n) / 100n;
+          gasLimit = ((est ?? 100000n) * 120n) / 100n;
         }
 
         const base: ethers.TransactionRequest = {
@@ -172,11 +178,17 @@ export async function executeRequest(request: any, opts: ExecuteOptions = {}): P
           useWalletStore.getState().setChain(target, preset.rpcUrl, preset.name);
           return null;
         }
-        const rpcUrl: string | undefined = (p.rpcUrls || [])[0];
-        if (!rpcUrl) throw new RpcError(4001, "No RPC URL provided by dApp.");
+        const existing = JSON.parse(localStorage.getItem("customRPCs") || "{}");
+        const saved = existing[String(target)];
+        if (saved && typeof saved.rpcUrl === "string" && saved.rpcUrl) {
+          if (account) await addChainToSessions(target, account);
+          useWalletStore.getState().setChain(target, saved.rpcUrl, typeof saved.name === "string" ? saved.name : `Chain ${target}`);
+          return null;
+        }
 
-        // Validate the provided RPC actually serves the claimed chain id.
-        // staticNetwork: true => one eth_chainId probe, no endless retry loop on a bad URL.
+        const rpcUrl: string | undefined = (p.rpcUrls || [])[0];
+        if (typeof rpcUrl !== "string" || !/^https:\/\//i.test(rpcUrl)) throw new RpcError(4001, "The dApp didn't provide an https RPC URL.");
+
         const probe = new ethers.JsonRpcProvider(rpcUrl, undefined, { staticNetwork: true });
         const net = await probe.getNetwork().catch(() => null);
         probe.destroy();
@@ -184,10 +196,10 @@ export async function executeRequest(request: any, opts: ExecuteOptions = {}): P
           throw new RpcError(4001, "The dApp-provided RPC did not match the requested chain.");
         }
 
-        const name: string = p.chainName || `Chain ${target}`;
+        const cleanName = typeof p.chainName === "string" ? p.chainName.replace(/[^\x20-\x7E]/g, "").trim().slice(0, 40) : "";
+        const name: string = cleanName || `Chain ${target}`;
         const symbol = typeof p.nativeCurrency?.symbol === "string" ? p.nativeCurrency.symbol.trim() : "";
         const currencyName = typeof p.nativeCurrency?.name === "string" ? p.nativeCurrency.name.trim().slice(0, 40) : "";
-        const existing = JSON.parse(localStorage.getItem("customRPCs") || "{}");
         existing[String(target)] = {
           name,
           rpcUrl,
