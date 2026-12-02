@@ -226,7 +226,7 @@ export function SwapToken({
         setQuoteError('No route found for this pair. Try a smaller amount or another token.');
         return;
       }
-      if (!validateSwapQuote(next, sellAmount)) {
+      if (!validateSwapQuote(next, { sellToken: fromToken.address, buyToken: toToken.address, sellAmount })) {
         setQuoteError("Couldn't get a usable quote. Try again.");
         return;
       }
@@ -506,7 +506,18 @@ export function SwapToken({
       let currentQuote: SwapQuote = quote;
 
       // Read fresh: a retry after a confirmed approval must not approve again.
-      const allowance = useSwapStore.getState().allowanceInfo;
+      const expected = { sellToken: fromToken.address, buyToken: toToken.address, sellAmount: sellWei?.toString() ?? '0' };
+      if (!validateSwapQuote(quote, expected)) throw new Error("This quote no longer matches your swap. Get a new quote and try again.");
+
+      let allowance = useSwapStore.getState().allowanceInfo;
+      if (!allowance && fromToken.address !== 'native') {
+        allowance = await getAllowanceInfo(fromToken.address, fromToken.symbol, quote.allowanceTarget, quote.sellAmount, address, provider);
+      }
+      if (allowance?.needsApproval && !settings.autoApprove) {
+        setAllowanceInfo(allowance);
+        setNeedsApproval(true);
+        throw new Error(`Approve ${fromToken.symbol} first, then swap.`);
+      }
       if (settings.autoApprove && allowance?.needsApproval) {
         setStep('approve');
         const approvalTx = await buildInfiniteApprovalTransaction(fromToken.address, quote.allowanceTarget, address, provider);
@@ -533,7 +544,7 @@ export function SwapToken({
             takerAddress: address,
             chainId,
           });
-          if (!validateSwapQuote(fresh, sellWei.toString())) throw new Error("Couldn't refresh the quote after approval. Try again.");
+          if (!validateSwapQuote(fresh, { sellToken: fromToken.address, buyToken: toToken.address, sellAmount: sellWei.toString() })) throw new Error("Couldn't refresh the quote after approval. Try again.");
           setQuote(fresh);
           setToAmount(ethers.formatUnits(fresh.buyAmount, toDecimals));
           setQuoteAt(Date.now());
@@ -546,6 +557,7 @@ export function SwapToken({
       }
 
       setStep('prepare');
+      if (!validateSwapQuote(currentQuote, expected)) throw new Error("This quote no longer matches your swap. Get a new quote and try again.");
       const swapTx = await buildSwapTransaction(currentQuote, address, provider, chainId);
       const signed = await signWithCard(swapTx, enteredPin, 'sign');
       setStep('send');

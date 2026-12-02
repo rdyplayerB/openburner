@@ -82,7 +82,7 @@ export async function GET(request: NextRequest) {
     zeroXUrl.searchParams.set('sellToken', convertedSellToken);
     zeroXUrl.searchParams.set('buyToken', convertedBuyToken);
     zeroXUrl.searchParams.set('taker', takerAddress);
-    zeroXUrl.searchParams.set('chainId', chainId);
+    zeroXUrl.searchParams.set('chainId', String(Number(chainId)));
 
     // Platform fee: 0.88%, taken in the sell token
     zeroXUrl.searchParams.set('swapFeeRecipient', '0x084A66020a0CAc73a7161dD473740C82295683Fb');
