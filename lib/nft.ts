@@ -38,6 +38,43 @@ export interface NftItem {
   attributes?: NftAttribute[];
 }
 
+function text(value: unknown, max: number): string | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return typeof value === "string" && value ? value.slice(0, max) : undefined;
+}
+
+export function sanitizeNft(raw: any): NftItem | null {
+  if (!raw || typeof raw !== "object") return null;
+  const tokenId = text(raw.tokenId, 80);
+  if (!tokenId || typeof raw.contractAddress !== "string" || !ethers.isAddress(raw.contractAddress)) return null;
+  const attributes = Array.isArray(raw.attributes)
+    ? raw.attributes
+        .filter((a: any) => a && typeof a === "object")
+        .slice(0, 100)
+        .map((a: any) => ({
+          trait_type: text(a.trait_type, 120),
+          value: typeof a.value === "boolean" ? a.value : text(a.value, 240),
+        }))
+    : undefined;
+  return {
+    contractAddress: raw.contractAddress,
+    tokenId,
+    tokenType: raw.tokenType === "ERC1155" ? "ERC1155" : "ERC721",
+    name: text(raw.name, 200) || `#${tokenId}`,
+    description: text(raw.description, 4000),
+    collectionName: text(raw.collectionName, 200),
+    imageUrl: text(raw.imageUrl, 200_000),
+    thumbnailUrl: text(raw.thumbnailUrl, 200_000),
+    animationUrl: text(raw.animationUrl, 200_000),
+    balance: text(raw.balance, 80),
+    attributes: attributes && attributes.length > 0 ? attributes : undefined,
+  };
+}
+
+export function sanitizeNfts(raw: unknown): NftItem[] {
+  return Array.isArray(raw) ? raw.map(sanitizeNft).filter((n): n is NftItem => n !== null) : [];
+}
+
 /**
  * chainId -> Alchemy NFT API network slug.
  * Only chains Alchemy's NFT API covers are listed; everything else falls back
@@ -168,7 +205,7 @@ export async function fetchNftsForOwner(
   }
 
   const data = await res.json();
-  return { configured: true, nfts: (data.nfts as NftItem[]) || [] };
+  return { configured: true, nfts: sanitizeNfts(data.nfts) };
 }
 
 // ---------------------------------------------------------------------------
@@ -296,18 +333,20 @@ export async function fetchNftOnChain(
 
   const metadata = tokenUri ? await fetchTokenMetadata(tokenUri) : null;
 
-  return {
+  const item = sanitizeNft({
     contractAddress,
     tokenId: id,
     tokenType,
-    name: metadata?.name || `#${id}`,
+    name: metadata?.name,
     description: metadata?.description,
     collectionName,
-    imageUrl: resolveMediaUrl(metadata?.image),
-    animationUrl: resolveMediaUrl(metadata?.animation_url),
+    imageUrl: resolveMediaUrl(text(metadata?.image, 200_000)),
+    animationUrl: resolveMediaUrl(text(metadata?.animation_url, 200_000)),
     balance,
-    attributes: Array.isArray(metadata?.attributes) ? metadata!.attributes : undefined,
-  };
+    attributes: metadata?.attributes,
+  });
+  if (!item) throw new Error("Couldn't read that NFT");
+  return item;
 }
 
 // ---------------------------------------------------------------------------

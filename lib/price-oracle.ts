@@ -13,6 +13,7 @@ import { coinGeckoLimiter } from "./coingecko-rate-limiter";
 import { getAppConfig } from "./config/environment";
 import { getUserKey } from "./user-keys";
 import { getChainConfig, getCustomCurrencySymbol } from "./supported-chains";
+import { getTokenListForChain } from "./token-lists";
 import { log } from "./log";
 
 /** Header carrying the user's CoinGecko key (this browser) to the proxy, if set. */
@@ -132,15 +133,16 @@ export function sourceFor(token: { symbol: string; address?: string; chainId?: n
     return id ? { kind: "id", id, cacheKey: `id:${id}` } : null;
   }
   const mapped = SYMBOL_TO_COINGECKO_ID[symbol];
-  if (mapped) return { kind: "id", id: mapped, cacheKey: `id:${mapped}` };
-  if (token.address && token.chainId) {
-    const platform = getChainConfig(token.chainId)?.coingeckoPlatform;
-    if (platform) {
-      const address = token.address.toLowerCase();
-      return { kind: "contract", platform, address, cacheKey: `${platform}:${address}` };
-    }
+  if (!token.address || !token.chainId) {
+    return mapped ? { kind: "id", id: mapped, cacheKey: `id:${mapped}` } : null;
   }
-  return null;
+  const address = token.address.toLowerCase();
+  const listed = getTokenListForChain(token.chainId).some(
+    (t) => t.address.toLowerCase() === address && t.symbol.toUpperCase() === symbol
+  );
+  if (mapped && listed) return { kind: "id", id: mapped, cacheKey: `id:${mapped}` };
+  const platform = getChainConfig(token.chainId)?.coingeckoPlatform;
+  return platform ? { kind: "contract", platform, address, cacheKey: `${platform}:${address}` } : null;
 }
 
 async function getJson(url: string): Promise<any> {
@@ -214,10 +216,13 @@ export async function getTokenPricesWithAddresses(
   const toFetch: PriceSource[] = [];
   const toRevalidate: PriceSource[] = [];
   const sourceBySymbol = new Map<string, PriceSource>();
+  const ambiguous = new Set<string>();
 
   for (const token of tokens) {
     const source = sourceFor(token);
     if (!source) continue;
+    const earlier = sourceBySymbol.get(token.symbol);
+    if (earlier && earlier.cacheKey !== source.cacheKey) ambiguous.add(token.symbol);
     sourceBySymbol.set(token.symbol, source);
     const cached = readCache(source.cacheKey);
     const age = cached ? now - cached.lastUpdated : Infinity;
@@ -235,7 +240,7 @@ export async function getTokenPricesWithAddresses(
 
   sourceBySymbol.forEach((source, symbol) => {
     const cached = readCache(source.cacheKey);
-    if (cached) result[symbol] = cached.usd;
+    if (cached) result[symbol] = ambiguous.has(symbol) ? 0 : cached.usd;
   });
   return result;
 }
