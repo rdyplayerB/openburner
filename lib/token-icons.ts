@@ -5,6 +5,7 @@
 
 import { coinGeckoLimiter } from "./coingecko-rate-limiter";
 import { getChainConfig } from "./supported-chains";
+import { getTokenListForChain, isListedToken, tokenKey } from "./token-lists";
 
 interface CoinGeckoToken {
   id: string;
@@ -91,7 +92,7 @@ function cacheTokenImage(cacheKey: string, url: string): void {
 }
 
 // Map of common token symbols to their CoinGecko IDs
-// This is critical for avoiding rate limits - tokens in this map won't need contract lookups
+// Consulted only for native coins and curated tokens, which then skip contract lookups
 const SYMBOL_TO_COINGECKO_ID: Record<string, string> = {
   // Native tokens
   ETH: "ethereum",
@@ -202,32 +203,33 @@ function smallVariant(url: string): string {
   return url.replace("/large/", "/small/");
 }
 
+type IconToken = { symbol: string; address?: string; chainId?: number };
+
+function imageKey(token: IconToken): string {
+  return `${token.chainId || 0}:${tokenKey(token)}`;
+}
+
 /**
  * Get token image URL from CoinGecko (cached in localStorage for 30 days).
- * Order: known symbol -> contract address -> symbol search.
+ * Order: known symbol -> contract address -> symbol search. Symbol lookups are
+ * used only for the native coin and for tokens on this chain's curated list.
  */
-export async function getTokenImage(
-  symbol: string,
-  tokenAddress?: string,
-  chainId?: number
-): Promise<string | null> {
+export async function getTokenImage(token: IconToken): Promise<string | null> {
+  const { symbol, chainId } = token;
   const upperSymbol = symbol.toUpperCase();
-  const cache = getCache();
+  const key = imageKey(token);
+  const cached = getCache().get(key);
+  if (cached?.url) return cached.url;
 
-  const symbolOnlyKey = upperSymbol;
-  const symbolChainKey = `${upperSymbol}_${chainId || 0}`;
-  const fullKey = `${upperSymbol}_${tokenAddress || "native"}_${chainId || 0}`;
-  for (const key of [symbolOnlyKey, symbolChainKey, fullKey]) {
-    const cached = cache.get(key);
-    if (cached?.url) return cached.url;
-  }
+  const id = tokenKey(token);
+  const tokenAddress = id === "native" ? null : id;
+  const trusted = !tokenAddress || (!!chainId && isListedToken(chainId, tokenAddress, symbol));
 
   // A preset network's own coin comes from its CoinGecko id, so "MON" or "CRO" can't match a different coin.
-  const nativeId = (!tokenAddress || tokenAddress === "native") && chainId ? getChainConfig(chainId)?.nativeCoingeckoId : undefined;
-  const coinGeckoId = nativeId ?? SYMBOL_TO_COINGECKO_ID[upperSymbol];
-  const saveCacheKey = coinGeckoId && !nativeId ? symbolOnlyKey : fullKey;
+  const nativeId = !tokenAddress && chainId ? getChainConfig(chainId)?.nativeCoingeckoId : undefined;
+  const coinGeckoId = trusted ? nativeId ?? SYMBOL_TO_COINGECKO_ID[upperSymbol] : undefined;
   const save = (url: string) => {
-    cacheTokenImage(saveCacheKey, url);
+    cacheTokenImage(key, url);
     return url;
   };
 
@@ -244,14 +246,16 @@ export async function getTokenImage(
   }
 
   // 2. Contract address on this chain
-  if (tokenAddress && tokenAddress !== "native" && chainId) {
+  if (tokenAddress && chainId) {
     const platformId = getChainPlatformId(chainId);
     if (platformId) {
-      const data = await fetchJson(proxyUrl(`coins/${platformId}/contract/${tokenAddress.toLowerCase()}`));
+      const data = await fetchJson(proxyUrl(`coins/${platformId}/contract/${tokenAddress}`));
       const url = data?.image?.small || data?.image?.thumb || data?.image?.large;
       if (url) return save(url);
     }
   }
+
+  if (!trusted) return null;
 
   // 3. Symbol search (results carry `large`/`thumb`, not `image`)
   const search = await fetchJson(proxyUrl("search", `query=${encodeURIComponent(symbol)}`));
@@ -264,34 +268,26 @@ export async function getTokenImage(
 }
 
 /**
- * Batch fetch token images for multiple tokens (keyed by upper-case symbol).
+ * Batch fetch token images for multiple tokens (keyed by tokenKey).
  */
-export async function batchGetTokenImages(
-  tokens: Array<{ symbol: string; address?: string; chainId?: number }>
-): Promise<Map<string, string>> {
+export async function batchGetTokenImages(tokens: IconToken[]): Promise<Map<string, string>> {
   const results = new Map<string, string>();
   const settled = await Promise.all(
     tokens.map((t) =>
-      getTokenImage(t.symbol, t.address, t.chainId)
-        .then((imageUrl) => ({ symbol: t.symbol, imageUrl }))
-        .catch(() => ({ symbol: t.symbol, imageUrl: null }))
+      getTokenImage(t)
+        .then((imageUrl) => ({ key: tokenKey(t), imageUrl }))
+        .catch(() => ({ key: tokenKey(t), imageUrl: null }))
     )
   );
   for (const r of settled) {
-    if (r.imageUrl) results.set(r.symbol.toUpperCase(), r.imageUrl);
+    if (r.imageUrl) results.set(r.key, r.imageUrl);
   }
   return results;
 }
 
 /** Synchronous cache lookup (no network) — lets the list paint known icons instantly. */
-export function getCachedTokenImage(symbol: string, tokenAddress?: string, chainId?: number): string | null {
-  const upperSymbol = symbol.toUpperCase();
-  const cache = getCache();
-  for (const key of [upperSymbol, `${upperSymbol}_${chainId || 0}`, `${upperSymbol}_${tokenAddress || "native"}_${chainId || 0}`]) {
-    const cached = cache.get(key);
-    if (cached?.url) return cached.url;
-  }
-  return null;
+export function getCachedTokenImage(token: IconToken): string | null {
+  return getCache().get(imageKey(token))?.url || null;
 }
 
 /**
@@ -312,11 +308,10 @@ export function clearTokenImageCache() {
 }
 
 /**
- * Pre-populate cache with known token images
- * Uses symbol-only keys for cross-chain compatibility
+ * Pre-populate cache with known images for a chain's native coin and curated tokens
  * This helps avoid unnecessary CoinGecko API calls for the most common tokens
  */
-export function preloadCommonTokenImages() {
+export function preloadCommonTokenImages(chainId: number) {
   if (!isBrowser()) {
     return;
   }
@@ -340,11 +335,18 @@ export function preloadCommonTokenImages() {
     CBETH: "https://coin-images.coingecko.com/coins/images/27008/small/cbeth.png?1709186989",
   };
   
+  const nativeSymbol = getChainConfig(chainId)?.nativeSymbol;
+  const tokens: IconToken[] = [
+    ...(nativeSymbol ? [{ symbol: nativeSymbol, address: "native", chainId }] : []),
+    ...getTokenListForChain(chainId).map((t) => ({ symbol: t.symbol, address: t.address, chainId })),
+  ];
   const cache = getCache();
   let changed = false;
-  Object.entries(commonImages).forEach(([symbol, url]) => {
-    if (!cache.has(symbol)) {
-      cache.set(symbol, { url, timestamp: Date.now() });
+  tokens.forEach((t) => {
+    const url = commonImages[t.symbol.toUpperCase()];
+    const key = imageKey(t);
+    if (url && !cache.has(key)) {
+      cache.set(key, { url, timestamp: Date.now() });
       changed = true;
     }
   });

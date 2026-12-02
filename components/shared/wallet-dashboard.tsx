@@ -18,6 +18,7 @@ import { ReceiveSheet } from "../dashboard/receive-sheet";
 import { LogOut, ExternalLink, Menu, Moon, Sun, Globe, ScanLine, Settings, WifiOff } from "lucide-react";
 import type { UserKeyName } from "@/lib/user-keys";
 import { getAppConfig } from "@/lib/config/environment";
+import { tokenKey } from "@/lib/token-lists";
 import type { GatewayConnState } from "@/lib/burner-gateway";
 import {
   getExplorerAddressUrl,
@@ -92,8 +93,8 @@ export function WalletDashboard() {
   const [swapToken, setSwapToken] = useState<Token | null>(null);
   const [showReceive, setShowReceive] = useState(false);
   const [availableTokens, setAvailableTokens] = useState<Token[]>([]);
-  const [tokenImages, setTokenImages] = useState<{ [symbol: string]: string }>({});
-  const [tokenPrices, setTokenPrices] = useState<{ [symbol: string]: number }>({});
+  const [tokenImages, setTokenImages] = useState<{ [key: string]: string }>({});
+  const [tokenPrices, setTokenPrices] = useState<{ [key: string]: number }>({});
   const [listStatus, setListStatus] = useState<TokenListStatus>({ loading: true, error: null, hasData: false });
   const [showMenu, setShowMenu] = useState(false);
   const [showWcConnect, setShowWcConnect] = useState(false);
@@ -115,7 +116,7 @@ export function WalletDashboard() {
 
   // ─── Token list reporting ─────────────────────────────────────────────
   const handleTokensLoaded = useCallback(
-    (tokens: Token[], images: { [symbol: string]: string }, prices: { [symbol: string]: number }) => {
+    (tokens: Token[], images: { [key: string]: string }, prices: { [key: string]: number }) => {
       setAvailableTokens(tokens);
       setTokenImages(images);
       setTokenPrices(prices);
@@ -128,15 +129,15 @@ export function WalletDashboard() {
 
   const totals = useMemo(() => {
     if (!pricingEnabled || !listStatus.hasData) return null;
-    if (tokenPrices[nativeSymbol] === undefined) return null;
+    if (tokenPrices.native === undefined) return null;
     let total = 0;
     for (const t of availableTokens) {
-      const price = tokenPrices[t.symbol];
+      const price = tokenPrices[tokenKey(t)];
       const amount = parseFloat(t.balance);
       if (price && amount > 0) total += amount * price;
     }
     return total;
-  }, [pricingEnabled, listStatus.hasData, availableTokens, tokenPrices, nativeSymbol]);
+  }, [pricingEnabled, listStatus.hasData, availableTokens, tokenPrices]);
 
   // Prices arrive after balances. Wait briefly for them, then fall back to the
   // native balance rather than showing an empty "$—".
@@ -226,7 +227,7 @@ export function WalletDashboard() {
 
   function handleTokenAdded(token: Token, imageUrl?: string) {
     setAvailableTokens((prev) => (prev.some((t) => t.address.toLowerCase() === token.address.toLowerCase()) ? prev : [...prev, token]));
-    if (imageUrl) setTokenImages((prev) => ({ ...prev, [token.symbol.toUpperCase()]: imageUrl }));
+    if (imageUrl) setTokenImages((prev) => ({ ...prev, [tokenKey(token)]: imageUrl }));
     try {
       const key = `tokens_${chainId}`;
       const current: string[] = JSON.parse(localStorage.getItem(key) || "[]");

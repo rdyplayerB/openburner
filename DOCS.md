@@ -196,13 +196,13 @@ const balances = await batchGetBalances(
 ### Get Token Prices
 
 ```typescript
-import { getTokenPrices, clearPriceCache } from '@/lib/price-oracle';
+import { getTokenPricesWithAddresses, clearPriceCache } from '@/lib/price-oracle';
 
-const prices = await getTokenPrices([
-  'ETH',
-  'USDC'
+const prices = await getTokenPricesWithAddresses([
+  { symbol: 'ETH', address: 'native', chainId: 8453 },
+  { symbol: 'USDC', address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', chainId: 8453 }
 ]);
-// Returns: { ETH: 2500.00, USDC: 1.00 }
+// Returns: { native: 2500.00, '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': 1.00 }
 
 // Force fresh price fetch
 clearPriceCache();

@@ -73,3 +73,13 @@ export const TOKEN_LISTS: Record<number, TokenInfo[]> = {
 export function getTokenListForChain(chainId: number): TokenInfo[] {
   return TOKEN_LISTS[chainId] || [];
 }
+
+export function tokenKey(token: { address?: string }): string {
+  return !token.address || token.address === "native" ? "native" : token.address.toLowerCase();
+}
+
+export function isListedToken(chainId: number, address: string, symbol: string): boolean {
+  const a = address.toLowerCase();
+  const s = symbol.toUpperCase();
+  return getTokenListForChain(chainId).some((t) => t.address.toLowerCase() === a && t.symbol.toUpperCase() === s);
+}

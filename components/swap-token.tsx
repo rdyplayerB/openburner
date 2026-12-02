@@ -17,7 +17,7 @@ import { Modal } from './common/modal';
 import { TokenIcon, ChainLogo } from './common/token-icon';
 import type { ProgressStep } from './signing/signing-progress';
 import { getTokenImage, getCachedTokenImage } from '../lib/token-icons';
-import { getTokenListForChain } from '../lib/token-lists';
+import { getTokenListForChain, tokenKey } from '../lib/token-lists';
 import { formatSwapBalance } from '../lib/format-utils';
 import { getProvider } from '../lib/provider';
 import { truncateToDecimals, parseAmount, formatAmountForInput, getNativeGasReserve } from '../lib/amount';
@@ -50,8 +50,8 @@ interface SwapTokenProps {
   onTransactionSubmitted?: (tx: TransactionSummary) => void;
   initialFromToken?: SwapTokenInfo;
   availableTokens?: SwapTokenInfo[];
-  tokenImages?: { [symbol: string]: string };
-  tokenPrices?: { [symbol: string]: number };
+  tokenImages?: { [key: string]: string };
+  tokenPrices?: { [key: string]: number };
   onTokenAdded?: (token: SwapTokenInfo, imageUrl?: string) => void;
 }
 
@@ -176,9 +176,9 @@ export function SwapToken({
   const images = useMemo(() => {
     const map = { ...tokenImages };
     for (const t of receiveTokens) {
-      const key = t.symbol.toUpperCase();
+      const key = tokenKey(t);
       if (map[key]) continue;
-      const url = getCachedTokenImage(t.symbol, t.address === 'native' ? undefined : t.address, chainId);
+      const url = getCachedTokenImage({ symbol: t.symbol, address: t.address, chainId });
       if (url) map[key] = url;
     }
     return map;
@@ -382,7 +382,7 @@ export function SwapToken({
 
       let imageUrl: string | null = null;
       try {
-        imageUrl = await getTokenImage(symbol, tokenAddr, chainId);
+        imageUrl = await getTokenImage({ symbol, address: tokenAddr, chainId });
       } catch {
         /* icon is optional */
       }
@@ -589,8 +589,8 @@ export function SwapToken({
   };
 
   // ─── Derived display values ─────────────────────────────────────────────
-  const fromPrice = fromToken ? tokenPrices[fromToken.symbol] : undefined;
-  const toPrice = toToken ? tokenPrices[toToken.symbol] : undefined;
+  const fromPrice = fromToken ? tokenPrices[tokenKey(fromToken)] : undefined;
+  const toPrice = toToken ? tokenPrices[tokenKey(toToken)] : undefined;
   const fromUsd = pricingEnabled && fromPrice && amountValid ? parseFloat(fromAmount) * fromPrice : null;
   const toUsd = pricingEnabled && toPrice && quote && toAmount ? parseFloat(toAmount) * toPrice : null;
 
@@ -623,7 +623,7 @@ export function SwapToken({
     if (quote.totalNetworkFee) {
       try {
         const fee = ethers.formatEther(BigInt(quote.totalNetworkFee));
-        const nativePrice = tokenPrices[nativeSymbol];
+        const nativePrice = tokenPrices.native;
         networkFeeLabel = `≈ ${formatSwapBalance(fee)} ${nativeSymbol}${pricingEnabled && nativePrice ? ` (${usd(parseFloat(fee) * nativePrice)})` : ''}`;
       } catch {
         networkFeeLabel = null;
@@ -774,7 +774,7 @@ export function SwapToken({
             />
             <TokenChip
               token={fromToken}
-              image={fromToken ? images[fromToken.symbol.toUpperCase()] : undefined}
+              image={fromToken ? images[tokenKey(fromToken)] : undefined}
               onClick={() => setShowTokenSelector('from')}
               disabled={busy}
               label={fromToken ? `Change token to pay, currently ${fromToken.symbol}` : 'Select token to pay'}
@@ -822,7 +822,7 @@ export function SwapToken({
             </div>
             <TokenChip
               token={toToken}
-              image={toToken ? images[toToken.symbol.toUpperCase()] : undefined}
+              image={toToken ? images[tokenKey(toToken)] : undefined}
               onClick={() => setShowTokenSelector('to')}
               disabled={busy}
               label={toToken ? `Change token to receive, currently ${toToken.symbol}` : 'Select token to receive'}

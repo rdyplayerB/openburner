@@ -19,6 +19,7 @@ import { friendlyTxError, isRetryablePinError } from "@/lib/tx-errors";
 import { broadcastSigned, BroadcastUncertainError, UNCERTAIN_SEND_MESSAGE } from "@/lib/broadcast";
 import { recordActivity } from "@/store/activity-store";
 import { getChainDisplayName, getNativeSymbol } from "@/lib/supported-chains";
+import { tokenKey } from "@/lib/token-lists";
 import { looksLikeEns, resolveEns } from "@/lib/ens";
 import type { ProgressStep } from "./signing/signing-progress";
 import type { TransactionSummary } from "./transaction-completion-modal";
@@ -32,8 +33,8 @@ interface Token {
   usdPrice?: number;
 }
 
-type PriceMap = { [symbol: string]: number };
-type ImageMap = { [symbolUpper: string]: string };
+type PriceMap = { [key: string]: number };
+type ImageMap = { [key: string]: string };
 
 const erc20 = new ethers.Interface(["function transfer(address to, uint256 amount) returns (bool)"]);
 
@@ -352,8 +353,8 @@ export function SendToken({
   const isNative = token.address === "native";
   const nativeSymbol = getNativeSymbol(chainId);
   const network = getChainDisplayName(chainId, chainName);
-  const price = tokenPrices[token.symbol];
-  const nativePrice = tokenPrices[nativeSymbol];
+  const price = tokenPrices[tokenKey(token)];
+  const nativePrice = tokenPrices.native;
   const hasPrice = !!price && price > 0;
 
   const sendable = useMemo(() => (tokens ?? []).filter((t) => parseFloat(t.balance) > 0), [tokens]);
@@ -625,7 +626,7 @@ export function SendToken({
         <ReviewStep
           review={review}
           token={token}
-          tokenImage={tokenImages[token.symbol.toUpperCase()]}
+          tokenImage={tokenImages[tokenKey(token)]}
           chainId={chainId}
           network={network}
           price={hasPrice ? price : undefined}
@@ -662,13 +663,13 @@ export function SendToken({
                   className="sw-chip pl-1 pr-2.5 py-1 text-sm"
                   aria-label={`Token: ${token.symbol}. Change token`}
                 >
-                  <TokenIcon symbol={token.symbol} url={tokenImages[token.symbol.toUpperCase()]} size="sm" chainId={chainId} />
+                  <TokenIcon symbol={token.symbol} url={tokenImages[tokenKey(token)]} size="sm" chainId={chainId} />
                   {token.symbol}
                   <ChevronDown className="w-4 h-4 text-(--sw-muted)" aria-hidden="true" />
                 </button>
               ) : (
                 <span className="sw-chip pl-1 pr-3 py-1 text-sm hover:bg-(--sw-fill-strong)!">
-                  <TokenIcon symbol={token.symbol} url={tokenImages[token.symbol.toUpperCase()]} size="sm" chainId={chainId} />
+                  <TokenIcon symbol={token.symbol} url={tokenImages[tokenKey(token)]} size="sm" chainId={chainId} />
                   {token.symbol}
                 </span>
               )}
