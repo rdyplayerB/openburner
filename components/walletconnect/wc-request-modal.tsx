@@ -15,6 +15,7 @@ import type { ProgressStep } from "@/components/signing/signing-progress";
 import { getChainName, getChainInfo, getRpcForChain, parseCaipChainId, requiresSigning } from "@/lib/walletconnect/chains";
 import {
   decodeRequest,
+  formatAmount,
   hasDanger,
   verifyStatus,
   type DecodedRequest,
@@ -23,6 +24,8 @@ import {
   type TokenMeta,
 } from "@/lib/walletconnect/decode";
 import { getProvider } from "@/lib/provider";
+import { parseTxParams } from "@/lib/walletconnect/params";
+import { previewTxFee } from "@/lib/walletconnect/gas";
 import { DappIcon, VerifyBadge, dappHost, verifyWarning } from "./dapp-identity";
 
 /** Counterparties get the full, grouped address; contracts/tokens a short one. */
@@ -83,6 +86,8 @@ function RequestSheet({ request }: { request: any }) {
   const [tokens, setTokens] = useState<Record<string, TokenMeta>>({});
   const [metaDone, setMetaDone] = useState(false);
   const [armed, setArmed] = useState(false);
+  const [fee, setFee] = useState<{ maxFeeWei: bigint; estimated: boolean } | null>(null);
+  const [feeDone, setFeeDone] = useState(false);
 
   const { method, params } = request.params.request;
   const chainId = parseCaipChainId(request.params.chainId);
@@ -92,6 +97,9 @@ function RequestSheet({ request }: { request: any }) {
   const network = getChainName(chainId);
   const needsPin = requiresSigning(method);
   const verify = verifyStatus(request.verifyContext);
+  const nativeSymbol = getChainInfo(chainId)?.currency || "ETH";
+  const isSend = method === "eth_sendTransaction";
+  const isTx = isSend || method === "eth_signTransaction";
 
   const decoded: DecodedRequest = useMemo(
     () =>
@@ -103,12 +111,22 @@ function RequestSheet({ request }: { request: any }) {
         dappUrl: meta.url,
         verifiedOrigin: verify.status === "verified" || verify.status === "mismatch" ? verify.origin : undefined,
         dappName: meta.name,
-        nativeSymbol: getChainInfo(chainId)?.currency || "ETH",
+        nativeSymbol,
         tokens,
         chainName: getChainName,
       }),
-    [method, params, chainId, account, meta.url, verify.origin, verify.status, meta.name, tokens]
+    [method, params, chainId, account, meta.url, verify.origin, verify.status, meta.name, nativeSymbol, tokens]
   );
+
+  const feeTx = useMemo(() => {
+    if (!isTx) return null;
+    try {
+      return parseTxParams(params);
+    } catch {
+      return null;
+    }
+  }, [isTx, params]);
+  const previewFee = !!feeTx && !!account && decoded.kind !== "unsupported" && !!getRpcForChain(chainId);
 
   // Look up token symbols/decimals once, so amounts read "25 USDC" not raw units.
   const lookupKey = decoded.tokenAddresses.map((a) => a.toLowerCase()).sort().join(",");
@@ -125,6 +143,19 @@ function RequestSheet({ request }: { request: any }) {
   }, [chainId, lookupKey]);
 
   useEffect(() => {
+    const rpc = getRpcForChain(chainId);
+    if (!previewFee || !feeTx || !account || !rpc) return;
+    let cancelled = false;
+    withTimeout(previewTxFee(getProvider(chainId, rpc), chainId, account, feeTx), 8000)
+      .then((r) => !cancelled && setFee({ maxFeeWei: r.maxFeeWei, estimated: r.estimated }))
+      .catch(() => {})
+      .finally(() => !cancelled && setFeeDone(true));
+    return () => {
+      cancelled = true;
+    };
+  }, [previewFee, feeTx, account, chainId]);
+
+  useEffect(() => {
     const t = setTimeout(() => setArmed(true), 600);
     return () => clearTimeout(t);
   }, []);
@@ -135,10 +166,11 @@ function RequestSheet({ request }: { request: any }) {
   const risks: RiskFlag[] = [
     ...(verifyMsg ? [{ level: "danger" as const, code: "verify", message: verifyMsg }] : []),
     ...decoded.risks,
+    ...(previewFee && fee && !fee.estimated
+      ? [{ level: "warn" as const, code: "gas-unestimated", message: "The network couldn't estimate this transaction. It may fail and still cost a fee." }]
+      : []),
   ].sort((a, b) => rank(b.level) - rank(a.level));
 
-  const isSend = method === "eth_sendTransaction";
-  const isTx = isSend || method === "eth_signTransaction";
   const steps: ProgressStep[] = isTx
     ? [
         { key: "prepare", label: "Prepare transaction" },
@@ -153,7 +185,7 @@ function RequestSheet({ request }: { request: any }) {
     setBusy(true);
     setPinError(null);
     try {
-      await approveRequest(pin);
+      await approveRequest(pin, fee?.maxFeeWei);
       setShowPin(false);
     } catch (err: any) {
       // Retryable signing error (wrong PIN / no card) — keep PIN open.
@@ -180,7 +212,14 @@ function RequestSheet({ request }: { request: any }) {
       : "Approve";
   // Hold the summary until token names are known (max ~6s), so amounts don't flash raw units.
   const loadingSummary = decoded.tokenAddresses.length > 0 && !metaDone;
-  const blocked = !armed || busy || loadingSummary || (danger && !acknowledged);
+  const loadingFee = previewFee && !feeDone;
+  const blocked = !armed || busy || loadingSummary || loadingFee || (danger && !acknowledged);
+  const feeFact: Fact | null = previewFee
+    ? {
+        label: "Network fee (max)",
+        value: !feeDone ? "…" : fee ? `${formatAmount(fee.maxFeeWei, 18)} ${nativeSymbol}` : "Unavailable",
+      }
+    : null;
   const message =
     decoded.kind === "siwe" || (decoded.kind === "message" && !decoded.risks.some((r) => r.code === "unreadable")) ? decoded.raw : null;
   const showRaw = !message && decoded.raw && decoded.raw !== "[]";
@@ -253,11 +292,12 @@ function RequestSheet({ request }: { request: any }) {
           </div>
         )}
 
-        {decoded.facts.length > 0 && !loadingSummary && (
+        {(decoded.facts.length > 0 || feeFact) && !loadingSummary && (
           <div className="sw-list mt-4">
             {decoded.facts.map((f, i) => (
               <FactRow key={`${f.label}-${i}`} fact={f} tokens={tokens} />
             ))}
+            {feeFact && <FactRow fact={feeFact} tokens={tokens} />}
           </div>
         )}
 

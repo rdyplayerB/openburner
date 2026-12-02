@@ -36,7 +36,7 @@ interface WalletConnectState {
   pair: (uri: string) => Promise<void>;
   approveProposal: () => Promise<void>;
   rejectProposal: () => Promise<void>;
-  approveRequest: (pin?: string) => Promise<void>;
+  approveRequest: (pin?: string, maxFeeWei?: bigint) => Promise<void>;
   rejectRequest: () => Promise<void>;
   disconnect: (topic: string) => Promise<void>;
   refreshSessions: () => Promise<void>;
@@ -194,7 +194,7 @@ export const useWalletConnectStore = create<WalletConnectState>((set, get) => {
       }
     },
 
-    approveRequest: async (pin?: string) => {
+    approveRequest: async (pin?: string, maxFeeWei?: bigint) => {
       const request = get().pendingRequest;
       if (!request) return;
       const { topic, id } = request;
@@ -203,7 +203,7 @@ export const useWalletConnectStore = create<WalletConnectState>((set, get) => {
       try {
         // Signing stack is loaded only when a request is actually approved.
         const { executeRequest } = await import("@/lib/walletconnect/request-handlers");
-        const result = await executeRequest(request, { pin });
+        const result = await executeRequest(request, { pin, maxFeeWei });
         if (method === "eth_sendTransaction" && typeof result === "string") {
           // Broadcast already happened: record it even if replying to the dApp fails.
           recordActivity({ hash: result, chainId: parseCaipChainId(request.params.chainId), kind: "dapp", label: name });

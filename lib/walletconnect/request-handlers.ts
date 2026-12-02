@@ -7,7 +7,8 @@
  */
 import { ethers } from "ethers";
 import { broadcastSigned, BroadcastUncertainError } from "../broadcast";
-import { feeFields } from "@/lib/card/tx";
+import { feeFields, maxFeeWei } from "@/lib/card/tx";
+import { prepareTxGas } from "./gas";
 import { addChainToSessions } from "./client";
 import { CURRENCY_SYMBOL_RE, getChainConfig } from "@/lib/supported-chains";
 import {
@@ -34,8 +35,6 @@ import {
   RequestParamsError,
 } from "./params";
 
-const MAX_UNESTIMATED_GAS = 1_000_000n;
-
 export class RpcError extends Error {
   code: number;
   constructor(code: number, message: string) {
@@ -59,6 +58,7 @@ function autoSwitchActiveChain(chainId: number) {
 interface ExecuteOptions {
   pin?: string;
   config?: AppConfig;
+  maxFeeWei?: bigint;
 }
 
 /**
@@ -121,16 +121,7 @@ export async function executeRequest(request: any, opts: ExecuteOptions = {}): P
         );
 
         // Gas: use dApp-provided limit or estimate (+20%).
-        const est = await rpcRateLimiter
-          .makeRequest(async () => provider.estimateGas({ from, to: tx.to, data: tx.data, value: tx.value }))
-          .catch(() => null);
-        let gasLimit: bigint;
-        if (tx.gas) {
-          const cap = est ? est * 3n : MAX_UNESTIMATED_GAS;
-          gasLimit = tx.gas < cap ? tx.gas : cap;
-        } else {
-          gasLimit = ((est ?? 100000n) * 120n) / 100n;
-        }
+        const { gasLimit } = await prepareTxGas(provider, from, tx);
 
         const base: ethers.TransactionRequest = {
           to: tx.to,
@@ -141,7 +132,11 @@ export async function executeRequest(request: any, opts: ExecuteOptions = {}): P
           gasLimit,
         };
 
-        const transaction: ethers.TransactionRequest = { ...base, ...feeFields(requestChainId, feeData) };
+        const fees = feeFields(requestChainId, feeData);
+        if (opts.maxFeeWei && maxFeeWei(gasLimit, fees) > opts.maxFeeWei * 2n) {
+          throw new RpcError(4001, "The network fee rose since you reviewed this request. Review it again.");
+        }
+        const transaction: ethers.TransactionRequest = { ...base, ...fees };
 
         const signedTx = await signTransactionSmart(transaction, keySlot, pin, config);
 
