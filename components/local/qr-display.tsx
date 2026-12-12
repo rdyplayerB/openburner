@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Copy, Check, X, Loader2, Nfc, CheckCircle2, AlertTriangle, RefreshCw } from "lucide-react";
 import { Modal } from "@/components/common/modal";
 import type { PairingStage } from "@/hooks/use-gateway-pairing";
@@ -32,27 +32,62 @@ function stepState(stage: PairingStage, key: "scan" | "tap" | "done"): "todo" | 
 }
 
 const STATUS: Partial<Record<PairingStage, string>> = {
-  starting: "Starting a secure session…",
+  starting: "Creating your pairing code…",
   "waiting-phone": "Waiting for your phone…",
   "phone-connected": "Phone connected. Tap your card to it.",
   done: "Card read. Opening your wallet…",
 };
 
-export function QRDisplay({ qrCodeDataURL, execURL, stage, error, onClose, onRetry, onRegenerate }: QRDisplayProps) {
-  const [copied, setCopied] = useState(false);
+function CopyPairingLink({ url }: { url: string }) {
+  const [status, setStatus] = useState<"idle" | "copying" | "copied" | "blocked">("idle");
+  useEffect(() => {
+    if (status !== "copied") return;
+    const timer = setTimeout(() => setStatus("idle"), 2500);
+    return () => clearTimeout(timer);
+  }, [status]);
 
-  const handleCopyURL = async () => {
-    if (!execURL) return;
+  async function copy() {
+    setStatus("copying");
     try {
-      await navigator.clipboard.writeText(execURL);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText(url);
+      setStatus("copied");
     } catch {
-      /* clipboard blocked — the QR still works */
+      setStatus("blocked");
     }
-  };
+  }
 
-  const dimmed = stage === "phone-connected" || stage === "done" || stage === "error";
+  return (
+    <>
+      <button onClick={copy} disabled={status === "copying"} className="sw-link min-h-11 text-sm inline-flex items-center gap-1.5" aria-live="polite">
+        {status === "copied" ? <Check className="w-4 h-4" aria-hidden="true" /> : <Copy className="w-4 h-4" aria-hidden="true" />}
+        {status === "copied" ? "Copied" : "Copy link"}
+      </button>
+      {status === "blocked" && <p role="alert" className="order-last w-full text-center text-xs text-(--sw-down)">Copy blocked. Scan the code instead.</p>}
+    </>
+  );
+}
+
+export function QRDisplay({ qrCodeDataURL, execURL, stage, error, onClose, onRetry, onRegenerate }: QRDisplayProps) {
+  if (stage === "error") {
+    return (
+      <Modal onClose={onClose} labelledBy="qr-error-title" closeOnBackdrop={false}>
+        <div className="p-6 text-center">
+          <AlertTriangle className="mx-auto mb-4 text-(--sw-down) w-8 h-8" aria-hidden="true" />
+          <h2 id="qr-error-title" className="text-xl font-bold tracking-tight">Couldn’t connect</h2>
+          <p role="alert" className="mt-2 mb-5 text-sm text-(--sw-ink-soft)">
+            {error || "Check your connection and try again."}
+          </p>
+          <button onClick={onRetry} className="sw-btn-primary w-full py-3.5 text-sm">Try again</button>
+          {qrCodeDataURL && onRegenerate && (
+            <button onClick={onRegenerate} className="sw-btn-ghost w-full py-3 mt-3 text-sm">Start over with a new code</button>
+          )}
+          <button onClick={onClose} className="w-full pt-4 pb-1 text-sm font-semibold text-(--sw-ink-soft)">Cancel</button>
+        </div>
+      </Modal>
+    );
+  }
+
+  const dimmed = stage === "phone-connected" || stage === "done";
   const statusText = STATUS[stage] ?? null;
 
   return (
@@ -67,7 +102,7 @@ export function QRDisplay({ qrCodeDataURL, execURL, stage, error, onClose, onRet
           <h2 id="qr-title" className="text-xl font-bold tracking-tight text-(--sw-ink)">
             Connect with your phone
           </h2>
-          <p className="text-sm text-(--sw-ink-soft) mt-1">Your phone reads the card. Your wallet opens on this screen.</p>
+          <p className="text-sm text-(--sw-ink-soft) mt-1">Keep this code and link private. Only open them on your own phone.</p>
         </div>
         <button onClick={onClose} className="sw-icon-btn p-2 -mr-2 -mt-1" aria-label="Cancel and close">
           <X className="w-5 h-5" aria-hidden="true" />
@@ -77,16 +112,16 @@ export function QRDisplay({ qrCodeDataURL, execURL, stage, error, onClose, onRet
       <div className="flex-1 overflow-y-auto overscroll-contain px-6 pt-4 pb-6 sm:grid sm:grid-cols-[auto_1fr] sm:gap-8 sm:items-start">
         {/* QR code */}
         <div className="flex flex-col items-center">
-          <div className="relative rounded-2xl bg-white p-4 shadow-[0_0_0_1px_var(--sw-line)]">
+          <div className="relative w-64 max-w-full aspect-square rounded-xl bg-white p-4 shadow-[0_0_0_1px_var(--sw-line)]">
             {qrCodeDataURL ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={qrCodeDataURL}
                 alt="Gateway pairing QR code"
-                className={`w-56 h-56 max-w-full transition-opacity duration-300 ${dimmed ? "opacity-10" : ""}`}
+                className={`w-full h-auto transition-opacity duration-300 ${dimmed ? "opacity-10" : ""}`}
               />
             ) : (
-              <div className="w-56 h-56 flex items-center justify-center" aria-hidden="true">
+              <div className="w-full h-full flex items-center justify-center" aria-hidden="true">
                 <Loader2 className="w-7 h-7 animate-spin text-neutral-400" />
               </div>
             )}
@@ -103,56 +138,20 @@ export function QRDisplay({ qrCodeDataURL, execURL, stage, error, onClose, onRet
             )}
           </div>
 
-          {stage !== "error" && (
-            <div className="flex items-center gap-5 mt-3">
-              <button
-                onClick={handleCopyURL}
-                disabled={!execURL}
-                className="sw-link text-sm inline-flex items-center gap-1.5"
-              >
-                {copied ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
-                {copied ? "Copied" : "Copy link"}
+          <div className="flex flex-wrap items-center justify-center gap-x-5 mt-1 max-w-64">
+            {stage === "waiting-phone" && execURL && <CopyPairingLink url={execURL} />}
+            {onRegenerate && stage !== "starting" && stage !== "done" && (
+              <button onClick={onRegenerate} className="sw-link min-h-11 text-sm inline-flex items-center gap-1.5">
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                New code
               </button>
-              {onRegenerate && (
-                <button
-                  onClick={onRegenerate}
-                  disabled={stage === "starting" || stage === "done"}
-                  className="sw-link text-sm inline-flex items-center gap-1.5"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  New code
-                </button>
-              )}
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
-        <div className="mt-6 sm:mt-0">
-          {/* Live status */}
+        <div className="mt-4 sm:mt-0">
           <div aria-live="polite" className="mb-5">
-            {stage === "error" && error ? (
-              <div role="alert">
-                <div className="sw-callout sw-callout-danger flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 mt-px shrink-0 text-(--sw-down)" aria-hidden="true" />
-                  <span>{error}</span>
-                </div>
-                <div className="mt-3 flex flex-col gap-1">
-                  {onRetry && (
-                    <button onClick={onRetry} className="sw-btn-primary w-full py-3.5 text-sm">
-                      Try again
-                    </button>
-                  )}
-                  {onRegenerate && (
-                    <button
-                      onClick={onRegenerate}
-                      className="w-full py-3 text-sm font-semibold text-(--sw-ink-soft) hover:text-(--sw-ink) transition-colors"
-                    >
-                      Start over with a new code
-                    </button>
-                  )}
-                </div>
-              </div>
-            ) : statusText ? (
+            {statusText ? (
               <span className="inline-flex items-center gap-2 rounded-full bg-(--sw-fill) px-3 py-1.5 text-xs font-semibold text-(--sw-ink)">
                 {stage === "done" ? (
                   <CheckCircle2 className="w-3.5 h-3.5 text-(--sw-up)" aria-hidden="true" />

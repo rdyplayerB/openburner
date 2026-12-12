@@ -62,6 +62,13 @@ export const PhoneDisconnected: Story = () => (
 );
 PhoneDisconnected.storyName = "Phone gateway dropped";
 
+export const PhoneSessionEnded: Story = () => (
+  <Scene connectionMode="gateway" knobs={{ phoneLink: "closed", mode: "hosted" }}>
+    <D />
+  </Scene>
+);
+PhoneSessionEnded.storyName = "Phone session ended";
+
 export const NetworkPicker: Story = () => (
   <Scene steps={[{ wait: 600 }, { click: "Network: Base" }]}>
     <D />

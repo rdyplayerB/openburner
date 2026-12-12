@@ -53,7 +53,9 @@ export function AccountPanel(p: AccountPanelProps) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      showToast("Couldn't copy — select the address and copy it manually.", "error");
+      // The dashboard only displays an abbreviation. Open the full selectable address.
+      p.onReceive();
+      showToast("Copy blocked. Select the full address below.", "error");
     }
   }
 

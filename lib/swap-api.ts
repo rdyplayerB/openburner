@@ -8,6 +8,7 @@
  * - Requires native tokens (ETH, BNB, POL, etc.) for gas fees
  */
 
+import { AFFILIATE_FEE_BPS, AFFILIATE_FEE_RECIPIENT } from "./swap-fee";
 import { ethers } from 'ethers';
 import { rpcRateLimiter } from "./rpc-rate-limiter";
 import { feeFields } from "./card/tx";
@@ -15,15 +16,10 @@ import { getUserKey } from "./user-keys";
 import { log, errMsg } from "./log";
 
 // 0x Standard Swap API Configuration
-const ZEROX_API_BASE_URL = 'https://api.0x.org';
 const ZEROX_API_KEY = process.env.NEXT_PUBLIC_0X_API_KEY;
 
 // Default slippage tolerance (0.5%)
 const DEFAULT_SLIPPAGE_PERCENTAGE = 0.5;
-
-// Affiliate fee configuration
-const AFFILIATE_FEE_RECIPIENT = '0x084A66020a0CAc73a7161dD473740C82295683Fb';
-const AFFILIATE_FEE_BPS = 88; // 0.88% in basis points (88/10000 = 0.88%)
 
 // Supported chains by 0x Standard Swap API
 export const SUPPORTED_CHAINS = {
@@ -484,52 +480,39 @@ export async function submitSwapTransaction(
   }
 }
 
-/**
- * Validate a swap quote
- */
+/** Base units arrive as unsigned decimal strings. Check them before formatting. */
+function isBaseUnits(value: unknown): value is string {
+  return typeof value === 'string' && /^(0|[1-9]\d{0,77})$/.test(value) && BigInt(value) <= ethers.MaxUint256;
+}
+
+/** Reject incomplete quotes and amounts that differ from the request. */
 export function validateSwapQuote(quote: SwapQuote, expectedSellAmount?: string, expectedBuyAmount?: string): boolean {
+  if (!quote || quote.liquidityAvailable === false) return false;
+  if (!quote.transaction?.to || !quote.transaction.data) return false;
+  if (!isBaseUnits(quote.sellAmount) || quote.sellAmount === '0') return false;
+  if (!isBaseUnits(quote.buyAmount) || quote.buyAmount === '0') return false;
+  if (quote.minBuyAmount != null &&
+      (!isBaseUnits(quote.minBuyAmount) || BigInt(quote.minBuyAmount) > BigInt(quote.buyAmount))) return false;
+  if (expectedSellAmount !== undefined && quote.sellAmount !== expectedSellAmount) return false;
+  if (expectedBuyAmount !== undefined && quote.buyAmount !== expectedBuyAmount) return false;
+  return true;
+}
+
+/** Bind an exact-input quote to both token addresses, the units and the native value. */
+export function matchesSwapQuote(quote: SwapQuote, sellToken: string, buyToken: string, sellWei: bigint): boolean {
+  if (!validateSwapQuote(quote, sellWei.toString())) return false;
+  const matches = (actual: string | undefined, expected: string) =>
+    typeof actual === 'string' && convertNativeToZeroXFormat(actual).toLowerCase() === convertNativeToZeroXFormat(expected).toLowerCase();
+  if (!matches(quote.sellToken || quote.sellTokenAddress, sellToken)) return false;
+  if (!matches(quote.buyToken || quote.buyTokenAddress, buyToken)) return false;
+  const fee = quote.fees?.integratorFee;
+  if (fee != null && (
+    !matches(fee.token, sellToken) || !isBaseUnits(fee.amount) || BigInt(fee.amount) > sellWei
+  )) return false;
+  if (sellToken !== 'native' && !ethers.isAddress(quote.allowanceTarget)) return false;
   try {
-    // Log the full quote for debugging
-    
-    // Check required fields - be more flexible with field names
-    const hasSellToken = quote.sellToken || quote.sellTokenAddress;
-    const hasBuyToken = quote.buyToken || quote.buyTokenAddress;
-    const hasTo = quote.to || quote.toAddress;
-    const hasData = quote.data || quote.callData;
-    
-    // Check liquidity availability first
-    if (quote.liquidityAvailable === false) {
-      return false;
-    }
-    
-    // Check if we have the basic structure
-    if (!quote.sellAmount || !quote.buyAmount) {
-      return false;
-    }
-    
-    // Check if we have transaction data (using the actual API structure)
-    if (!quote.transaction || !quote.transaction.to || !quote.transaction.data) {
-      return false;
-    }
-
-    // Check for reasonable values
-    if (quote.sellAmount === '0' || quote.buyAmount === '0') {
-      return false;
-    }
-
-    // Check for valid numeric amounts
-    const sellAmountNum = BigInt(quote.sellAmount);
-    const buyAmountNum = BigInt(quote.buyAmount);
-    
-    if (sellAmountNum <= 0n || buyAmountNum <= 0n) {
-      return false;
-    }
-
-    // Log successful validation for debugging
-
-    return true;
-  } catch (error) {
-    log.error('❌ [Quote] Validation failed:', errMsg(error));
+    return BigInt(quote.transaction.value || '0') === (sellToken === 'native' ? sellWei : 0n);
+  } catch {
     return false;
   }
 }

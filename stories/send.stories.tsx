@@ -28,7 +28,7 @@ export const RecentRecipients: Story = () => <S steps={open} recents />;
 export const Filled: Story = () => <S steps={fill("0.25", FRIEND)} />;
 Filled.storyName = "Ready to review";
 
-export const InDollars: Story = () => <S steps={[...open, { click: "Enter amount in US dollars" }, { type: ["Amount in US dollars", "150"] }]} />;
+export const InDollars: Story = () => <S steps={[...open, { click: "Enter amount in USD" }, { type: ["Amount in US dollars", "150"] }]} />;
 InDollars.storyName = "Amount in dollars";
 
 export const EnsName: Story = () => <S steps={[...open, { type: ["Amount in ETH", "0.1"] }, { type: ["Address or ENS name", "brantly.eth"] }, { wait: 1200 }]} />;

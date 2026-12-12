@@ -5,6 +5,14 @@ All notable changes to OpenBurner will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-12 - Wallet recovery and transaction review
+
+- **Reconnect your phone** — If the reader tab closes, scan a fresh QR code and tap the same card to resume on your selected network.
+- **Check where funds are going** — Receive shows the network alongside the address QR code. Send shows the recipient, amount, network and maximum gas fee before you sign.
+- **Track an uncertain transfer** — If the network stops responding after you sign, use the transaction hash and Activity to check the result before trying again.
+- **Review swap costs** — See the minimum you’ll receive, the 0.88% OpenBurner fee and the available gas estimate before approval. If the spender or fee changes after approval, the swap stops for review.
+- **Explore the open-source wallet** — The website now has a six-screen tour, setup instructions for phones and USB readers, and a guide to trying the wallet locally without a card.
+
 ## [1.5.1] - 2026-11-18 - Network Update
 
 ### Added

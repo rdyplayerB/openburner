@@ -1,54 +1,55 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
-import { ArrowUpRight, Repeat2, Image as ImageIcon, Globe, ShieldCheck, ExternalLink, Clock } from "lucide-react";
-import { useActivityStore, type ActivityItem } from "@/store/activity-store";
-import { getChainConfig, getChainDisplayName, getExplorerTxUrl } from "@/lib/supported-chains";
+import { useEffect, useMemo, useState } from "react";
+import { ArrowUpRight, Repeat2, Image as ImageIcon, Globe, Shield, ShieldCheck, ExternalLink, Clock } from "lucide-react";
+import { isUnresolved, receiptStatus, RECHECK_MS, takeActivityChecks, useActivityStore, type ActivityItem } from "@/store/activity-store";
+import { showToast } from "@/store/toast-store";
+import { getChainDisplayName, getExplorerTxUrl } from "@/lib/supported-chains";
 import { getRpcForChain } from "@/lib/walletconnect/chains";
 import { getProvider } from "@/lib/provider";
 import { ChainLogo } from "../common/token-icon";
 import { shortAddress } from "../common/address-text";
-
-const RECHECK_MS = 15_000;
-/** A pending transaction the network still doesn't know after this long was never sent (or was dropped). */
-const NOT_SENT_AFTER_MS = 10 * 60_000;
+import { Modal } from "../common/modal";
 
 /** Transactions sent from this device, grouped by day, with live status. */
 export function ActivityList({ address }: { address: string }) {
   const all = useActivityStore((s) => s.items);
-  const update = useActivityStore((s) => s.update);
-  const clear = useActivityStore((s) => s.clear);
   const owner = address.toLowerCase();
   const items = useMemo(() => all.filter((i) => i.owner === owner), [all, owner]);
-  const pending = useMemo(() => items.filter((i) => i.status === "pending"), [items]);
+  const unresolved = items.some(isUnresolved);
 
-  // Pending items (including ones from an earlier visit) are re-checked until they settle.
+  // Read a fresh batch each round. Resolving a row must not restart polling
+  // for every other row, and slow responses must not stack up between rounds.
   useEffect(() => {
-    if (pending.length === 0) return;
+    if (!unresolved) return;
     let cancelled = false;
+    let returning = true;
+    let timer: ReturnType<typeof setTimeout>;
     async function check() {
-      for (const item of pending) {
-        const rpc = getRpcForChain(item.chainId) ?? getChainConfig(item.chainId)?.rpcUrl;
-        if (!rpc) continue;
-        try {
-          const provider = getProvider(item.chainId, rpc);
-          const receipt = await provider.getTransactionReceipt(item.hash);
-          if (!cancelled && receipt) update(item.hash, { status: receipt.status === 1 ? "success" : "failed" });
-          else if (!cancelled && Date.now() - item.timestamp > NOT_SENT_AFTER_MS && !(await provider.getTransaction(item.hash))) {
-            update(item.hash, { status: "dropped" });
+      if (!document.hidden && navigator.onLine !== false) {
+        const { items, update } = useActivityStore.getState();
+        const batch = takeActivityChecks(items, owner, returning);
+        returning = false;
+        await Promise.all(batch.map(async (item) => {
+          try {
+            const rpc = getRpcForChain(item.chainId);
+            if (!rpc) return;
+            const receipt = await getProvider(item.chainId, rpc).getTransactionReceipt(item.hash);
+            const status = receiptStatus(item.hash, receipt);
+            if (!cancelled && status) update(item, { status });
+          } catch {
+            // A provider outage doesn't establish a transaction outcome.
           }
-        } catch {
-          /* try again next round */
-        }
-      }
+        }));
+      } else returning = true;
+      if (!cancelled) timer = setTimeout(check, RECHECK_MS);
     }
-    check();
-    const timer = setInterval(check, RECHECK_MS);
+    timer = setTimeout(check, 0);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
-  }, [pending, update]);
+  }, [owner, unresolved]);
 
   const groups = useMemo(() => {
     const out: { label: string; items: ActivityItem[] }[] = [];
@@ -77,23 +78,65 @@ export function ActivityList({ address }: { address: string }) {
 
   return (
     <div className="px-2 sm:px-3 pb-3">
+      {unresolved && (
+        <p className="sw-callout sw-callout-warn mx-2 mt-3">
+          Unconfirmed transactions may still go through. Check the transaction hash before trying again.
+        </p>
+      )}
       {groups.map((group) => (
         <section key={group.label} className="pt-3">
           <h3 className="px-2 pb-1 text-xs font-semibold text-(--sw-muted)">{group.label}</h3>
           <ul>
             {group.items.map((item) => (
-              <ActivityRow key={item.hash} item={item} />
+              <ActivityRow key={`${item.chainId}:${item.hash}`} item={item} />
             ))}
           </ul>
         </section>
       ))}
       <div className="flex items-center justify-between gap-3 px-2 pt-4 text-xs text-(--sw-muted)">
         <span>Kept on this device only.</span>
-        <button onClick={() => clear(owner)} className="font-semibold hover:text-(--sw-ink)">
-          Clear history
-        </button>
+        <ClearHistory key={owner} owner={owner} unresolved={unresolved} />
       </div>
     </div>
+  );
+}
+
+function ClearHistory({ owner, unresolved }: { owner: string; unresolved: boolean }) {
+  const [confirming, setConfirming] = useState(false);
+  const close = () => setConfirming(false);
+  const clear = () => {
+    close();
+    try {
+      useActivityStore.getState().clear(owner);
+    } catch {
+      showToast("Couldn’t save this change. History may return when you reopen the app.", "error");
+    }
+  };
+  return (
+    <>
+      <button onClick={() => setConfirming(true)} className="py-3 font-semibold hover:text-(--sw-ink)">
+        Clear history
+      </button>
+      {confirming && (
+        <Modal onClose={close} labelledBy="clear-activity-title">
+          <div className="p-5 max-h-[90dvh] overflow-y-auto">
+            <h2 id="clear-activity-title" className="text-lg font-bold text-(--sw-ink)">Clear history?</h2>
+            <p className="mt-2 text-sm text-(--sw-ink-soft)">
+              This permanently removes activity for {shortAddress(owner)} from this device. It won’t cancel any transactions.
+            </p>
+            {unresolved && (
+              <p className="sw-callout sw-callout-warn mt-3">
+                Some transactions are unconfirmed. Save their hashes before clearing history.
+              </p>
+            )}
+            <div className="mt-5 grid grid-cols-2 gap-3 text-sm">
+              <button className="sw-btn-ghost py-3" onClick={close} data-autofocus>Cancel</button>
+              <button className="sw-btn-primary py-3" onClick={clear}>Clear history</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }
 
@@ -129,23 +172,32 @@ function ActivityRow({ item }: { item: ActivityItem }) {
   return (
     <li>
       {url ? (
-        <a href={url} target="_blank" rel="noopener noreferrer" className={`${cls} hover:bg-(--sw-fill)`} aria-label={`${title}, ${item.status}. View on explorer`}>
+        <a href={url} target="_blank" rel="noopener noreferrer" className={`${cls} hover:bg-(--sw-fill)`}>
           {content}
+          <span className="sr-only">View on explorer</span>
         </a>
       ) : (
         <div className={cls}>{content}</div>
+      )}
+      {(isUnresolved(item) || !url) && (
+        <details className="ml-14 mr-2 mb-2 text-xs text-(--sw-ink-soft)">
+          <summary className="cursor-pointer py-1.5">
+            Transaction hash <span className="sw-mono">{shortAddress(item.hash)}</span>
+          </summary>
+          <code className="block sw-mono break-all select-all py-1" dir="ltr" translate="no">{item.hash}</code>
+        </details>
       )}
     </li>
   );
 }
 
 function StatusPill({ status }: { status: ActivityItem["status"] }) {
-  if (status === "success") return null;
+  if (status === "success") return <span className="sr-only">Confirmed</span>;
   if (status === "failed") {
     return <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-(--sw-down-bg) text-(--sw-down)">Failed</span>;
   }
   if (status === "dropped") {
-    return <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-(--sw-fill-strong) text-(--sw-ink-soft)">Not sent</span>;
+    return <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-(--sw-fill-strong) text-(--sw-ink-soft)">Unconfirmed</span>;
   }
   return (
     <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-(--sw-warn-bg) text-(--sw-warn) inline-flex items-center gap-1">
@@ -156,27 +208,32 @@ function StatusPill({ status }: { status: ActivityItem["status"] }) {
 }
 
 function describe(item: ActivityItem): { title: string; detail?: string; Icon: typeof ArrowUpRight } {
+  const confirmed = item.status === "success";
   switch (item.kind) {
     case "send":
       return {
-        title: `Sent ${item.fromAmount ?? ""} ${item.fromToken ?? ""}`.trim(),
+        title: `${confirmed ? "Sent" : "Transfer"} ${item.fromAmount ?? ""} ${item.fromToken ?? ""}`.trim(),
         detail: item.recipient ? `To ${shortAddress(item.recipient)}` : undefined,
         Icon: ArrowUpRight,
       };
     case "swap":
       return {
-        title: `Swapped ${item.fromToken ?? ""} → ${item.toToken ?? ""}`,
+        title: `${confirmed ? "Swapped" : "Swap"} ${item.fromToken ?? ""} → ${item.toToken ?? ""}`,
         detail: item.fromAmount && item.toAmount ? `${item.fromAmount} → ${item.toAmount}` : undefined,
         Icon: Repeat2,
       };
     case "nft":
       return {
-        title: `Sent ${item.label || "NFT"}`,
+        title: `${confirmed ? "Sent" : "Transfer"} ${item.label || "NFT"}`,
         detail: item.recipient ? `To ${shortAddress(item.recipient)}` : undefined,
         Icon: ImageIcon,
       };
     case "approve":
-      return { title: `Approved ${item.fromToken ?? "token"}`, detail: "Spending allowance", Icon: ShieldCheck };
+      return {
+        title: confirmed ? `Approved ${item.fromToken ?? "token"}` : `${item.fromToken ?? "Token"} approval`,
+        detail: "Spending allowance",
+        Icon: confirmed ? ShieldCheck : Shield,
+      };
     case "dapp":
     default:
       return { title: item.label ? `${item.label} transaction` : "dApp transaction", Icon: Globe };

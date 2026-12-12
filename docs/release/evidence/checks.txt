@@ -1,0 +1,63 @@
+Selected output from local verification on 12 December 2026
+
+Hosted build
+PASS hosted API configuration, origin and method guards, unknown route
+PASS desktop, theme persistence, keyboard pairing cancellation and focus return
+PASS service worker, cache exclusions, offline page, online retry
+PASS mobile install guidance, session dismissal, no uncaught browser errors
+
+Extracted production archive
+PASS hosted API configuration, origin and method guards, unknown route
+PASS desktop, theme persistence, keyboard pairing cancellation and focus return
+PASS service worker, cache exclusions, offline page, online retry
+PASS mobile install guidance, session dismissal, no uncaught browser errors
+
+Mobile viewport accessibility
+PASS keyboard navigation, filtering and token selection
+welcome--hosted-phone light 0 rules failed
+welcome--hosted-phone dark 0 rules failed
+welcome--card-reader-bridge-not-running light 0 rules failed
+welcome--card-reader-bridge-not-running dark 0 rules failed
+dashboard--overview light 0 rules failed
+dashboard--overview dark 0 rules failed
+dashboard--receive light 0 rules failed
+dashboard--receive dark 0 rules failed
+send--start light 0 rules failed
+send--start dark 0 rules failed
+send--review light 0 rules failed
+send--review dark 0 rules failed
+swap--quote light 0 rules failed
+swap--quote dark 0 rules failed
+dashboard--phone-session-ended light 0 rules failed
+dashboard--phone-session-ended dark 0 rules failed
+
+Worker upgrade
+PASS old worker active with new worker waiting in an open tab
+PASS closed-tab upgrade, removal of legacy cache, preservation of unrelated cache and saved activity
+PASS updated worker handles offline navigation
+
+Saved accounts
+PASS restored Base wallet retains key slot, chain and account, offers reconnect and receive
+PASS legacy missing slot resets only connection
+
+USB unavailable
+PASS blocked HaLo Bridge, switch to phone, keyboard reader controls, reload preference
+
+Dropped connection chunk
+PASS interrupt and recover
+
+Unpacked Ladle demo
+PASS extracted demo launches directly at review
+
+Full npm audit
+{"info": 0, "low": 0, "moderate": 0, "high": 0, "critical": 0, "total": 0}
+
+Production npm audit
+{"info": 0, "low": 0, "moderate": 0, "high": 0, "critical": 0, "total": 0}
+
+Vitest
+Test Files  17 passed (17)
+Tests  145 passed (145)
+
+ESLint
+✖ 39 problems (0 errors, 39 warnings)

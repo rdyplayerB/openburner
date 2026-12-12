@@ -8,7 +8,8 @@ import { useWalletStore } from '../store/wallet-store';
 import { useSwapStore, SwapTokenInfo } from '../store/swap-store';
 import { recordActivity, settleActivity } from '../store/activity-store';
 import { setCardPhase } from '../store/signing-store';
-import { getSwapQuote, buildSwapTransaction, validateSwapQuote, getPriceImpactWarning, type SwapQuote } from '../lib/swap-api';
+import { SWAP_FEE_RATE } from '../lib/swap-fee';
+import { getSwapQuote, buildSwapTransaction, matchesSwapQuote, getPriceImpactWarning, type SwapQuote } from '../lib/swap-api';
 import { getAllowanceInfo, buildInfiniteApprovalTransaction, buildSpecificApprovalTransaction } from '../lib/token-allowance';
 import { getAppConfig } from '../lib/config/environment';
 import { TokenSelector } from './token-selector';
@@ -18,11 +19,14 @@ import { TokenIcon, ChainLogo } from './common/token-icon';
 import type { ProgressStep } from './signing/signing-progress';
 import { getTokenImage, getCachedTokenImage } from '../lib/token-icons';
 import { getTokenListForChain } from '../lib/token-lists';
-import { formatSwapBalance } from '../lib/format-utils';
+import { formatSwapBalance, formatUsd } from '../lib/format-utils';
 import { getProvider } from '../lib/provider';
 import { truncateToDecimals, parseAmount, formatAmountForInput, getNativeGasReserve } from '../lib/amount';
 import { friendlyTxError, isRetryablePinError } from '../lib/tx-errors';
-import { broadcastSigned, BroadcastUncertainError, UNCERTAIN_SEND_MESSAGE } from '../lib/broadcast';
+import { broadcastSigned, BroadcastUncertainError } from '../lib/broadcast';
+import { sameSession } from '../lib/send-transfer';
+import { allowanceMatchesQuote, submitSwapApproval } from '../lib/swap-approval';
+import { UncertainTransaction } from './uncertain-transaction';
 import { getChainDisplayName, getNativeSymbol } from '../lib/supported-chains';
 import { showToast } from '../store/toast-store';
 import type { TransactionSummary } from './transaction-completion-modal';
@@ -61,10 +65,6 @@ const decimalsOf = (t: SwapTokenInfo) => (t.address === 'native' ? 18 : t.decima
 const sameToken = (a?: SwapTokenInfo | null, b?: SwapTokenInfo | null) =>
   !!a && !!b && a.address.toLowerCase() === b.address.toLowerCase();
 
-function usd(value: number): string {
-  return value.toLocaleString(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
-}
-
 function formatRate(rate: number): string {
   if (!isFinite(rate) || rate <= 0) return '—';
   if (rate >= 1000) return rate.toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -82,13 +82,11 @@ export function SwapToken({
   tokenPrices = {},
   onTokenAdded,
 }: SwapTokenProps) {
-  const address = useWalletStore((s) => s.address);
-  const rpcUrl = useWalletStore((s) => s.rpcUrl);
-  const chainId = useWalletStore((s) => s.chainId);
-  const chainName = useWalletStore((s) => s.chainName);
-  const keySlot = useWalletStore((s) => s.keySlot);
+  const [session] = useState(() => useWalletStore.getState());
+  const { address, rpcUrl, chainId, chainName, keySlot } = session;
+  const sessionChanged = useWalletStore((s) => !sameSession(session, s));
 
-  const { fromToken, toToken, fromAmount, toAmount, quote, isLoadingQuote, quoteError, allowanceInfo, needsApproval, settings } =
+  const { fromToken, toToken, fromAmount, toAmount, quote, isLoadingQuote, quoteError, allowanceInfo, settings } =
     useSwapStore(
       useShallow((s) => ({
         fromToken: s.fromToken,
@@ -99,7 +97,6 @@ export function SwapToken({
         isLoadingQuote: s.isLoadingQuote,
         quoteError: s.quoteError,
         allowanceInfo: s.allowanceInfo,
-        needsApproval: s.needsApproval,
         settings: s.settings,
       }))
     );
@@ -128,10 +125,12 @@ export function SwapToken({
   const [newTokenAddress, setNewTokenAddress] = useState('');
   const [isAddingToken, setIsAddingToken] = useState(false);
   const [addTokenError, setAddTokenError] = useState<string | null>(null);
+  const [uncertain, setUncertain] = useState<{ kind: 'swap' | 'approve'; hash: string } | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
   const [isApproving, setIsApproving] = useState(false);
   const [isMaxLoading, setIsMaxLoading] = useState(false);
-  const [pinMode, setPinMode] = useState<'approve' | 'swap' | null>(null);
+  const [pinRequest, setPinRequest] = useState<{ mode: 'approve' | 'swap'; quote: SwapQuote } | null>(null);
+  const pinMode = pinRequest?.mode ?? null;
   const [pinFlow, setPinFlow] = useState<PinFlow>('swap');
   const [step, setStep] = useState<string>('prepare');
   const [pinError, setPinError] = useState<string | null>(null);
@@ -142,15 +141,22 @@ export function SwapToken({
   const [maxError, setMaxError] = useState<string | null>(null);
 
   const quoteReq = useRef(0);
+  const invalidateQuote = useCallback(() => { quoteReq.current++; }, []);
   const environment = getAppConfig();
   const { pricingEnabled } = environment;
   const nativeSymbol = getNativeSymbol(chainId);
   const network = getChainDisplayName(chainId, chainName);
   const busy = isExecuting || isApproving;
 
+  useEffect(() => {
+    if (sessionChanged && !busy && !uncertain) onClose();
+  }, [sessionChanged, busy, uncertain, onClose]);
+
   // The dashboard resets the store and passes the token to start from (native by default).
   useEffect(() => {
     if (!useSwapStore.getState().fromToken && initialFromToken) setFromToken(initialFromToken);
+    // The store outlives this sheet. Invalidate every outstanding request on close.
+    return invalidateQuote;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -195,21 +201,22 @@ export function SwapToken({
   const noGas = !!fromToken && fromToken.address !== 'native' && nativeBalance === 0;
 
   const clearQuote = useCallback(() => {
-    quoteReq.current++;
+    invalidateQuote();
     setQuote(null);
     setQuoteLoading(false);
     setNeedsApproval(false);
     setAllowanceInfo(null);
     setNoRoute(false);
     setQuoteAt(null);
-  }, [setQuote, setQuoteLoading, setNeedsApproval, setAllowanceInfo]);
+  }, [invalidateQuote, setQuote, setQuoteLoading, setNeedsApproval, setAllowanceInfo]);
 
   const fetchQuote = useCallback(async () => {
     if (!fromToken || !toToken || !address || !rpcUrl || !sellWei || sellWei <= 0n) return;
-    const id = ++quoteReq.current;
+    // A manual refresh can change the spender even for the very same pair.
+    clearQuote();
+    setToAmount('');
+    const id = quoteReq.current;
     setQuoteLoading(true);
-    setQuoteError(null);
-    setNoRoute(false);
     try {
       const sellAmount = sellWei.toString();
       const next = await getSwapQuote({
@@ -226,7 +233,7 @@ export function SwapToken({
         setQuoteError('No route found for this pair. Try a smaller amount or another token.');
         return;
       }
-      if (!validateSwapQuote(next, sellAmount)) {
+      if (!matchesSwapQuote(next, fromToken.address, toToken.address, sellWei)) {
         setQuoteError("Couldn't get a usable quote. Try again.");
         return;
       }
@@ -245,7 +252,7 @@ export function SwapToken({
     } finally {
       if (id === quoteReq.current) setQuoteLoading(false);
     }
-  }, [fromToken, toToken, address, rpcUrl, sellWei, settings.slippagePercentage, chainId, setQuote, setQuoteLoading, setQuoteError, setToAmount]);
+  }, [fromToken, toToken, address, rpcUrl, sellWei, settings.slippagePercentage, chainId, clearQuote, setQuote, setQuoteLoading, setQuoteError, setToAmount]);
 
   // Auto-quote: any change to the pair, amount or slippage drops the old quote and
   // asks again once typing settles. Invalid input just waits (the button says why).
@@ -272,40 +279,44 @@ export function SwapToken({
   }, [quoteAt]);
 
   // Check allowance whenever a new quote arrives (ERC-20 sells only).
-  const checkAllowance = useCallback(async () => {
-    if (!quote || !fromToken || !address || !rpcUrl) return;
+  const checkAllowance = useCallback(async (candidate = quote) => {
+    if (!candidate || !fromToken || !address || !rpcUrl) return;
     if (fromToken.address === 'native') {
       setAllowanceInfo(null);
       setNeedsApproval(false);
       return;
     }
+    const id = quoteReq.current;
     try {
       const info = await getAllowanceInfo(
         fromToken.address,
         fromToken.symbol,
-        quote.allowanceTarget,
-        quote.sellAmount,
+        candidate.allowanceTarget,
+        candidate.sellAmount,
         address,
         getProvider(chainId, rpcUrl)
       );
       // A slower answer for an earlier quote must not overwrite the current one.
-      if (useSwapStore.getState().quote !== quote) return;
+      if (id !== quoteReq.current || useSwapStore.getState().quote !== candidate) return;
+      if (!allowanceMatchesQuote(info, candidate, fromToken.address)) throw new Error('Approval details changed.');
       setAllowanceInfo(info);
       // With auto-approve on, approval happens inside the swap signing flow.
-      setNeedsApproval(info.needsApproval && !settings.autoApprove);
+      setNeedsApproval(info.needsApproval && !useSwapStore.getState().settings.autoApprove);
+      return info;
     } catch {
-      if (useSwapStore.getState().quote !== quote) return;
+      if (id !== quoteReq.current || useSwapStore.getState().quote !== candidate) return;
       // Unknown allowance: don't let a swap go out that might revert for lack of one.
       setAllowanceInfo(null);
       setNeedsApproval(false);
       setQuote(null);
       setQuoteError(`Couldn't check your ${fromToken.symbol} approval. Try again.`);
     }
-  }, [quote, fromToken, address, rpcUrl, chainId, settings.autoApprove, setAllowanceInfo, setNeedsApproval, setQuote, setQuoteError]);
+  }, [quote, fromToken, address, rpcUrl, chainId, setAllowanceInfo, setNeedsApproval, setQuote, setQuoteError]);
 
   useEffect(() => {
-    checkAllowance();
-  }, [checkAllowance]);
+    // Automatic approval reads the refreshed allowance itself before the second tap.
+    if (!isExecuting) checkAllowance();
+  }, [checkAllowance, isExecuting, settings.autoApprove]);
 
   const handleTokenSelect = (token: SwapTokenInfo) => {
     const side = showTokenSelector;
@@ -338,9 +349,11 @@ export function SwapToken({
       return;
     }
     if (!rpcUrl) return;
+    const id = quoteReq.current;
     setIsMaxLoading(true);
     try {
       const reserve = await getNativeGasReserve(getProvider(chainId, rpcUrl), chainId, SWAP_GAS_FOR_RESERVE);
+      if (id !== quoteReq.current) return;
       const max = fromBalanceWei - reserve;
       if (max <= 0n) {
         setFromAmount('');
@@ -405,46 +418,77 @@ export function SwapToken({
     }
   };
 
+  const quoteMatchesInput = !!(quote && fromToken && toToken && sellWei &&
+    matchesSwapQuote(quote, fromToken.address, toToken.address, sellWei));
+  const allowanceReady = !!(quote && fromToken && allowanceMatchesQuote(allowanceInfo, quote, fromToken.address));
+
   const openPin = (mode: 'approve' | 'swap') => {
-    if (!quote || !address || !rpcUrl || !keySlot || busy) return;
+    if (!quote || !address || !rpcUrl || !keySlot || busy || sessionChanged || !quoteMatchesInput || !allowanceReady) return;
     setPinError(null);
     setStep(mode === 'approve' ? 'prepare' : settings.autoApprove && allowanceInfo?.needsApproval ? 'approve' : 'prepare');
     setPinFlow(mode === 'approve' ? 'approve' : settings.autoApprove && allowanceInfo?.needsApproval ? 'auto-approve' : 'swap');
-    setPinMode(mode);
+    setPinRequest({ mode, quote });
   };
 
   const closePin = () => {
     if (busy) return;
-    setPinMode(null);
+    setPinRequest(null);
     setPinError(null);
   };
 
   /** Shown inside the PIN sheet; wrong PIN / no card keep it open for a retry. */
   const handlePinFailure = (error: any) => {
-    const message = error instanceof BroadcastUncertainError ? UNCERTAIN_SEND_MESSAGE : friendlyTxError(error, nativeSymbol);
+    if (error instanceof BroadcastUncertainError) {
+      setPinRequest(null);
+      setUncertain({ kind: 'swap', hash: error.hash });
+      return;
+    }
+    const message = friendlyTxError(error, nativeSymbol);
     if (isRetryablePinError(error)) {
       setPinError(message);
     } else {
-      setPinMode(null);
+      setPinRequest(null);
       setPinError(null);
       setQuoteError(message);
     }
   };
 
+  // The PIN sheet and card prompt can outlive a quote or a wallet session.
+  const assertCurrentQuote = (expected: SwapQuote) => {
+    const draft = useSwapStore.getState();
+    if (!sameSession(session, useWalletStore.getState()) || draft.quote !== expected ||
+        draft.fromAmount !== fromAmount || !sameToken(draft.fromToken, fromToken) || !sameToken(draft.toToken, toToken) ||
+        !sellWei || !fromToken || !toToken || !matchesSwapQuote(expected, fromToken.address, toToken.address, sellWei)) {
+      throw new Error('Swap details changed. Review a new quote before signing.');
+    }
+  };
+
   /** Sign with the card (marks the card step), returning the serialized tx. */
-  const signWithCard = async (tx: ethers.TransactionRequest, pin: string, cardStep: string) => {
+  const signWithCard = async (tx: ethers.TransactionRequest, pin: string, cardStep: string, expected: SwapQuote) => {
     setCardPhase('idle');
     setStep(cardStep);
     const { signTransactionSmart } = await import('../lib/smart-signer');
-    return signTransactionSmart(tx, keySlot!, pin, environment);
+    assertCurrentQuote(expected);
+    const signed = await signTransactionSmart(tx, keySlot!, pin, environment);
+    assertCurrentQuote(expected);
+    return signed;
   };
 
-  /** Record an approval in Activity and settle its status when the receipt arrives. */
-  const trackApproval = (hash: string, symbol: string) => {
-    recordActivity({ hash, chainId, kind: 'approve', fromToken: symbol });
-  };
-  const settleApproval = (hash: string, ok: boolean) => {
-    settleActivity(hash, { status: ok ? 'success' : 'failed' });
+  /** Manual and automatic approvals share the same stop condition. */
+  const confirmApproval = async (provider: ethers.Provider, signed: string, symbol: string) => {
+    const { hash, status } = await submitSwapApproval(provider, signed, (pendingHash) => {
+      recordActivity({ hash: pendingHash, chainId, kind: 'approve', fromToken: symbol });
+      if (pinMode === 'approve') setPinRequest(null);
+      else setStep('approve-wait');
+    });
+    if (status === 'pending') {
+      setPinRequest(null);
+      setUncertain({ kind: 'approve', hash });
+      return false;
+    }
+    settleActivity(hash, { status });
+    if (status === 'failed') throw new Error('The approval failed on-chain.');
+    return true;
   };
 
   // Manual approval (auto-approve off): exact amount.
@@ -452,52 +496,25 @@ export function SwapToken({
     if (!quote || !fromToken || !address || !rpcUrl || !keySlot || isApproving) return;
     setIsApproving(true);
     setPinError(null);
-    let hash: string | null = null;
     try {
       const provider = getProvider(chainId, rpcUrl);
       setStep('prepare');
       const approvalTx = await buildSpecificApprovalTransaction(fromToken.address, quote.allowanceTarget, quote.sellAmount, address, provider);
-      const signed = await signWithCard(approvalTx, enteredPin, 'approve');
+      const signed = await signWithCard(approvalTx, enteredPin, 'approve', quote);
       setStep('send-approval');
-      hash = await broadcastSigned(provider, signed).catch((e) => {
-        if (e instanceof BroadcastUncertainError) trackApproval(e.hash, fromToken.symbol);
-        throw e;
-      });
-      trackApproval(hash, fromToken.symbol);
-      setPinMode(null);
-      showToast(`Approving ${fromToken.symbol}…`, 'info');
-      const receipt = await provider.waitForTransaction(hash);
-      if (receipt?.status === 0) {
-        settleApproval(hash, false);
-        setQuoteError('The approval failed on-chain. Try again.');
-      } else {
-        settleApproval(hash, true);
-        showToast(`${fromToken.symbol} approved`, 'success');
-        await checkAllowance();
-      }
+      if (!(await confirmApproval(provider, signed, fromToken.symbol))) return;
+      showToast(`${fromToken.symbol} approved`, 'success');
+      await checkAllowance();
     } catch (error: any) {
-      if (hash) {
-        // Broadcast went out; we just couldn't watch it. Activity re-checks pending items.
-        setQuoteError(friendlyTxError(error, nativeSymbol));
-      } else {
-        handlePinFailure(error);
-      }
+      handlePinFailure(error);
     } finally {
       setIsApproving(false);
     }
   };
 
   const handleSwapPinSubmit = async (enteredPin: string) => {
-    if (!quote || !address || !rpcUrl || !keySlot || !fromToken || !toToken) return;
+    if (!quote || !address || !rpcUrl || !keySlot || !fromToken || !toToken || !sellWei) return;
     if (isExecuting) return; // double-submit guard
-
-    // The PIN sheet can sit open; past twice the button's limit the quote is
-    // refreshed before anything is signed.
-    if (!quoteAt || Date.now() - quoteAt > QUOTE_TTL_MS * 2) {
-      setPinMode(null);
-      setExpired(true);
-      return;
-    }
 
     setIsExecuting(true);
     setPinError(null);
@@ -510,44 +527,46 @@ export function SwapToken({
       if (settings.autoApprove && allowance?.needsApproval) {
         setStep('approve');
         const approvalTx = await buildInfiniteApprovalTransaction(fromToken.address, quote.allowanceTarget, address, provider);
-        const signedApproval = await signWithCard(approvalTx, enteredPin, 'approve');
-        const approvalHash = await broadcastSigned(provider, signedApproval).catch((e) => {
-          if (e instanceof BroadcastUncertainError) trackApproval(e.hash, fromToken.symbol);
-          throw e;
-        });
-        trackApproval(approvalHash, fromToken.symbol);
-        setStep('approve-wait');
-        const approvalReceipt = await provider.waitForTransaction(approvalHash);
-        settleApproval(approvalHash, approvalReceipt?.status !== 0);
-        if (approvalReceipt?.status === 0) throw new Error('The approval failed on-chain.');
+        const signedApproval = await signWithCard(approvalTx, enteredPin, 'approve', quote);
+        if (!(await confirmApproval(provider, signedApproval, fromToken.symbol))) return;
         setAllowanceInfo(null);
 
         // Re-quote so the swap uses a fresh route after the approval.
         setStep('requote');
-        if (sellWei && sellWei > 0n) {
-          const fresh = await getSwapQuote({
-            sellToken: fromToken.address,
-            buyToken: toToken.address,
-            sellAmount: sellWei.toString(),
-            slippagePercentage: settings.slippagePercentage,
-            takerAddress: address,
-            chainId,
-          });
-          if (!validateSwapQuote(fresh, sellWei.toString())) throw new Error("Couldn't refresh the quote after approval. Try again.");
-          setQuote(fresh);
-          setToAmount(ethers.formatUnits(fresh.buyAmount, toDecimals));
-          setQuoteAt(Date.now());
-          // The user agreed to the old minimum; a worse price needs a fresh look.
-          if (quote.minBuyAmount && fresh.minBuyAmount && BigInt(fresh.minBuyAmount) < BigInt(quote.minBuyAmount)) {
-            throw new Error('Approved. The price moved while it confirmed — check the new quote, then swap.');
-          }
-          currentQuote = fresh;
+        const fresh = await getSwapQuote({
+          sellToken: fromToken.address,
+          buyToken: toToken.address,
+          sellAmount: sellWei.toString(),
+          slippagePercentage: settings.slippagePercentage,
+          takerAddress: address,
+          chainId,
+        });
+        assertCurrentQuote(quote);
+        if (!matchesSwapQuote(fresh, fromToken.address, toToken.address, sellWei) ||
+            fresh.allowanceTarget?.toLowerCase() !== quote.allowanceTarget.toLowerCase()) {
+          throw new Error('The swap details changed after approval — review a new quote before swapping.');
         }
+        setQuote(fresh);
+        setToAmount(ethers.formatUnits(fresh.buyAmount, toDecimals));
+        setQuoteAt(Date.now());
+        if (quote.fees?.integratorFee?.amount !== fresh.fees?.integratorFee?.amount) {
+          throw new Error('The swap fee changed during approval. Review the new quote before swapping.');
+        }
+        // The user agreed to the old minimum; a worse price needs a fresh look.
+        if (quote.minBuyAmount && (!fresh.minBuyAmount || BigInt(fresh.minBuyAmount) < BigInt(quote.minBuyAmount))) {
+          throw new Error('The price moved during approval — review a new quote before swapping.');
+        }
+        const updated = await checkAllowance(fresh);
+        if (!updated || updated.needsApproval) {
+          throw new Error('The approval confirmed, but the allowance is still unavailable. Check Activity before swapping.');
+        }
+        setPinRequest({ mode: 'swap', quote: fresh });
+        currentQuote = fresh;
       }
 
       setStep('prepare');
       const swapTx = await buildSwapTransaction(currentQuote, address, provider, chainId);
-      const signed = await signWithCard(swapTx, enteredPin, 'sign');
+      const signed = await signWithCard(swapTx, enteredPin, 'sign', currentQuote);
       setStep('send');
       const swapSummary = {
         fromToken: fromToken.symbol,
@@ -560,7 +579,7 @@ export function SwapToken({
         throw e;
       });
 
-      setPinMode(null);
+      setPinRequest(null);
 
       onTransactionSubmitted?.({
         kind: 'swap',
@@ -583,7 +602,7 @@ export function SwapToken({
   const toUsd = pricingEnabled && toPrice && quote && toAmount ? parseFloat(toAmount) * toPrice : null;
 
   let rateLabel: string | null = null;
-  let feeLabel: string | null = null;
+  let feeLabel = `Requested rate · ${SWAP_FEE_RATE}`;
   let networkFeeLabel: string | null = null;
   let minReceived: string | null = null;
   let sources: string | null = null;
@@ -597,30 +616,27 @@ export function SwapToken({
     } catch {
       rateLabel = null;
     }
-    // Integrator fee is charged in the sell token; show its share of the sell amount.
-    if (quote.fees?.integratorFee?.amount && quote.sellAmount) {
-      try {
-        const feeAmount = BigInt(quote.fees.integratorFee.amount);
-        const sell = BigInt(quote.sellAmount);
-        const pct = sell > 0n ? Number((feeAmount * 1000000n) / sell) / 10000 : null;
-        feeLabel = `${formatSwapBalance(ethers.formatUnits(feeAmount, fromDecimals))} ${fromToken.symbol}${pct !== null ? ` (${pct.toFixed(2)}%)` : ''}`;
-      } catch {
-        feeLabel = null;
-      }
+    // matchesSwapQuote checks the fee denomination and base units.
+    const fee = quote.fees?.integratorFee;
+    if (fee != null) {
+      const amount = BigInt(fee.amount);
+      const pct = Number((amount * 1_000_000n) / BigInt(quote.sellAmount)) / 10_000;
+      feeLabel = `${formatAmountForInput(amount, fromDecimals)} ${fromToken.symbol} (${pct.toFixed(2)}%)`;
     }
     if (quote.totalNetworkFee) {
       try {
         const fee = ethers.formatEther(BigInt(quote.totalNetworkFee));
         const nativePrice = tokenPrices[nativeSymbol];
-        networkFeeLabel = `≈ ${formatSwapBalance(fee)} ${nativeSymbol}${pricingEnabled && nativePrice ? ` (${usd(parseFloat(fee) * nativePrice)})` : ''}`;
+        networkFeeLabel = `≈ ${formatSwapBalance(fee)} ${nativeSymbol}${pricingEnabled && nativePrice ? ` (${formatUsd(parseFloat(fee) * nativePrice)})` : ''}`;
       } catch {
         networkFeeLabel = null;
       }
     }
     if (quote.minBuyAmount) {
-      minReceived = `${formatSwapBalance(ethers.formatUnits(quote.minBuyAmount, toDecimals), STABLES.has(toToken.symbol.toUpperCase()))} ${toToken.symbol}`;
+      minReceived = `${formatAmountForInput(BigInt(quote.minBuyAmount), toDecimals)} ${toToken.symbol}`;
     }
-    const names = Array.from(new Set((quote.route?.fills ?? []).map((f) => f.source).filter(Boolean)));
+    const fills = Array.isArray(quote.route?.fills) ? quote.route.fills : [];
+    const names = Array.from(new Set(fills.map((f) => f?.source).filter((name) => typeof name === 'string' && name)));
     if (names.length) sources = names.map((n) => n.replace(/_/g, ' ')).join(' + ');
     if (quote.priceImpact !== undefined && quote.priceImpact !== null && !isNaN(parseFloat(quote.priceImpact))) {
       impact = parseFloat(quote.priceImpact);
@@ -631,6 +647,7 @@ export function SwapToken({
     }
   }
   const impactLevel = impact !== null ? getPriceImpactWarning(String(impact)) : 'none';
+  const needsApproval = !!(!settings.autoApprove && allowanceInfo?.needsApproval && quote);
   const autoApproveNeeded = !!(settings.autoApprove && allowanceInfo?.needsApproval && quote);
 
   // ─── Primary button: always visible, says what's needed next ────────────
@@ -658,8 +675,10 @@ export function SwapToken({
   } else if (!quote) {
     // Normally the auto-quote is about to run; if it isn't, let the user ask.
     cta = { label: 'Get quote', onClick: fetchQuote, disabled: false };
-  } else if (expired) {
+  } else if (expired || !quoteMatchesInput) {
     cta = { label: 'Refresh quote', onClick: fetchQuote, disabled: false };
+  } else if (!allowanceReady) {
+    cta = { label: <Busy text="Checking approval…" />, disabled: true };
   } else if (needsApproval) {
     cta = { label: `Approve ${fromToken.symbol}`, onClick: () => openPin('approve'), disabled: false };
   } else {
@@ -687,6 +706,8 @@ export function SwapToken({
         ];
 
   const slippageIsPreset = SLIPPAGE_PRESETS.includes(settings.slippagePercentage);
+
+  if (uncertain) return <UncertainTransaction {...uncertain} onClose={onClose} />;
 
   return (
     <Modal
@@ -740,7 +761,7 @@ export function SwapToken({
                   onClick={handleMaxAmount}
                   disabled={isMaxLoading || fromBalanceWei === 0n || busy}
                   className="sw-link text-xs"
-                  aria-label={fromToken.address === 'native' ? 'Use maximum amount, keeping enough for the network fee' : 'Use maximum amount'}
+                  aria-label={fromToken.address === 'native' ? 'Max, keeping enough for the network fee' : 'Max, use the full balance'}
                 >
                   {isMaxLoading ? '…' : 'Max'}
                 </button>
@@ -768,7 +789,7 @@ export function SwapToken({
               label={fromToken ? `Change token to pay, currently ${fromToken.symbol}` : 'Select token to pay'}
             />
           </div>
-          <div className="text-xs text-(--sw-muted) sw-num mt-1.5 min-h-4">{fromUsd !== null ? usd(fromUsd) : ''}</div>
+          <div className="text-xs text-(--sw-muted) sw-num mt-1.5 min-h-4">{fromUsd !== null ? formatUsd(fromUsd) : ''}</div>
         </div>
 
         {/* Flip */}
@@ -816,7 +837,7 @@ export function SwapToken({
               label={toToken ? `Change token to receive, currently ${toToken.symbol}` : 'Select token to receive'}
             />
           </div>
-          <div className="text-xs text-(--sw-muted) sw-num mt-1.5 min-h-4">{toUsd !== null ? usd(toUsd) : ''}</div>
+          <div className="text-xs text-(--sw-muted) sw-num mt-1.5 min-h-4">{toUsd !== null ? formatUsd(toUsd) : ''}</div>
         </div>
 
         {/* Summary: rate, expandable details */}
@@ -826,7 +847,7 @@ export function SwapToken({
               <button
                 onClick={() => setShowDetails((v) => !v)}
                 aria-expanded={showDetails}
-                aria-controls="swap-details"
+                aria-controls={showDetails ? 'swap-details' : undefined}
                 className="flex items-center gap-1.5 text-sm text-(--sw-ink-soft) hover:text-(--sw-ink) sw-num min-w-0"
               >
                 <span className="truncate">{rateLabel}</span>
@@ -835,12 +856,17 @@ export function SwapToken({
               {expired && (
                 <span className="text-xs text-(--sw-muted) shrink-0">
                   Quote expired ·{' '}
-                  <button onClick={fetchQuote} className="sw-link text-xs">
+                  <button onClick={fetchQuote} disabled={busy} className="sw-link text-xs">
                     Refresh
                   </button>
                 </span>
               )}
             </div>
+            <dl className="sw-list text-sm">
+              {minReceived && <DetailRow label="Minimum received" value={minReceived} />}
+              <DetailRow label="OpenBurner fee" value={feeLabel} />
+              {networkFeeLabel && <DetailRow label="Network fee" value={networkFeeLabel} />}
+            </dl>
             {showDetails && (
               <dl id="swap-details" className="sw-list text-sm ob-fade-in">
                 {impact !== null && (
@@ -850,9 +876,6 @@ export function SwapToken({
                     tone={impactLevel === 'high' ? 'down' : impactLevel === 'medium' ? 'warn' : undefined}
                   />
                 )}
-                {minReceived && <DetailRow label="Minimum received" value={minReceived} />}
-                {networkFeeLabel && <DetailRow label="Network fee" value={networkFeeLabel} />}
-                {feeLabel && <DetailRow label="OpenBurner fee" value={feeLabel} />}
                 <DetailRow label="Max slippage" value={`${settings.slippagePercentage}%`} />
                 {sources && <DetailRow label="Route" value={sources} />}
               </dl>
@@ -883,12 +906,12 @@ export function SwapToken({
           )}
           {needsApproval && !isApproving && (
             <div className="sw-callout sw-callout-info">
-              First swap of {fromToken?.symbol}: approve it once, then swap. Each step is one tap of your Burner.
+              Approve the exact amount of {fromToken?.symbol}, then swap. Each step takes one tap of your Burner.
             </div>
           )}
           {autoApproveNeeded && (
             <div className="sw-callout sw-callout-info">
-              This swap includes a one-time approval for {fromToken?.symbol}, so you&apos;ll tap your Burner twice.
+              You&apos;ll tap your Burner twice. The first tap grants an unlimited {fromToken?.symbol} allowance. The second signs the swap.
             </div>
           )}
         </div>
@@ -920,6 +943,19 @@ export function SwapToken({
 
       <PinInput
         onSubmit={(enteredPin) => {
+          if (busy) return;
+          // A user may pause on the PIN sheet long enough for the quote to expire.
+          if (!quoteAt || Date.now() - quoteAt > QUOTE_TTL_MS) {
+            setPinRequest(null);
+            setExpired(true);
+            return;
+          }
+          if (sessionChanged || !quoteMatchesInput || !allowanceReady || pinRequest?.quote !== quote ||
+              (pinMode === 'approve') !== needsApproval) {
+            setPinRequest(null);
+            setQuoteError('Swap details changed. Review a new quote before signing.');
+            return;
+          }
           if (pinMode === 'approve') handleApprovalPinSubmit(enteredPin);
           else handleSwapPinSubmit(enteredPin);
         }}
@@ -938,7 +974,7 @@ export function SwapToken({
             setAddTokenError(null);
           }}
           labelledBy="swap-add-token-title"
-          className="sw-surface rounded-xl border border-(--sw-line) w-full max-w-sm overflow-hidden"
+          className="sw-surface rounded-xl border border-(--sw-line) w-full max-w-sm max-h-full overflow-y-auto"
         >
           <div className="px-5 pt-5 pb-5">
             <h3 id="swap-add-token-title" className="text-lg font-bold text-(--sw-ink) tracking-tight">
@@ -997,7 +1033,7 @@ export function SwapToken({
         <Modal
           onClose={() => setShowSettings(false)}
           labelledBy="swap-settings-title"
-          className="sw-surface rounded-xl border border-(--sw-line) w-full max-w-sm overflow-hidden"
+          className="sw-surface rounded-xl border border-(--sw-line) w-full max-w-sm max-h-full overflow-y-auto"
         >
           <div className="px-5 pt-5 pb-5">
             <h3 id="swap-settings-title" className="text-lg font-bold text-(--sw-ink) tracking-tight mb-4">

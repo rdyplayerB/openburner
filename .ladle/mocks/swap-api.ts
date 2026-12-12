@@ -1,5 +1,6 @@
 // Real formatters and validation; only the network calls are faked.
 export * from "@/lib/swap-api";
+import { AFFILIATE_FEE_BPS } from "@/lib/swap-fee";
 import { ethers } from "ethers";
 import type { SwapQuote, SwapQuoteParams } from "@/lib/swap-api";
 import { knobs, net } from "../scenario";
@@ -14,11 +15,11 @@ export async function getSwapQuote(params: SwapQuoteParams): Promise<SwapQuote> 
   const sell = meta(params.sellToken);
   const buy = meta(params.buyToken);
   if (!sell || !buy || !params.sellAmount) throw new Error("No route found for this pair.");
-  const sellUsd = Number(ethers.formatUnits(params.sellAmount, sell.decimals)) * (PRICES[sell.symbol] ?? 0);
-  const buyUnits = (sellUsd * 0.9985) / (PRICES[buy.symbol] ?? 1);
+  const fee = (BigInt(params.sellAmount) * BigInt(AFFILIATE_FEE_BPS)) / 10_000n;
+  const sellUsd = Number(ethers.formatUnits(BigInt(params.sellAmount) - fee, sell.decimals)) * (PRICES[sell.symbol] ?? 0);
+  const buyUnits = sellUsd / (PRICES[buy.symbol] ?? 1);
   const buyAmount = ethers.parseUnits(buyUnits.toFixed(Math.min(buy.decimals, 12)), buy.decimals);
   const slip = BigInt(Math.round((params.slippagePercentage ?? 0.5) * 100));
-  const fee = (BigInt(params.sellAmount) * 15n) / 10_000n;
   return {
     sellToken: params.sellToken,
     buyToken: params.buyToken,

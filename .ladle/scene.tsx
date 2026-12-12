@@ -8,6 +8,7 @@ import { useWalletConnectStore } from "@/store/walletconnect-store";
 import { useSigningStore, type CardPhase } from "@/store/signing-store";
 import { useToastStore } from "@/store/toast-store";
 import { log } from "@/lib/log";
+import { getPrimaryRpcUrl } from "@/lib/supported-chains";
 import { resetTokenListCache } from "@/components/token-list";
 import { resetGalleryCache } from "@/components/nft/nft-gallery";
 
@@ -64,7 +65,7 @@ function setup(p: SceneProps) {
     publicKey: connected ? "0x02" + "ab".repeat(32) : null,
     keySlot: connected ? 9 : null,
     chainId: BASE,
-    rpcUrl: "https://mainnet.base.org",
+    rpcUrl: getPrimaryRpcUrl(BASE)!,
     chainName: "Base",
     isConnected: connected,
     balance: BALANCES.native.balance,
@@ -142,7 +143,13 @@ function findClickable(doc: Document, name: string): HTMLElement | null {
     (Array.from(scope.querySelectorAll('button, a, [role="tab"], [role="option"], [role="radio"], [role="menuitem"]')) as HTMLElement[]).filter(
       (el) => visible(el) && !(el as HTMLButtonElement).disabled
     );
-  const names = (el: HTMLElement) => [(el.getAttribute("aria-label") || "").toLowerCase(), (el.textContent || "").trim().toLowerCase()];
+  const names = (el: HTMLElement) => {
+    // A broken token image falls back to a decorative initial. It must not
+    // change the control's name (for example, USDC becoming UUSDC).
+    const copy = el.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll('[aria-hidden="true"]').forEach((hidden) => hidden.remove());
+    return [(el.getAttribute("aria-label") || "").toLowerCase(), (copy.textContent || "").trim().toLowerCase()];
+  };
   const pick = (scope: ParentNode) => {
     const list = candidates(scope);
     // An exact label wins over a prefix ("Swap" is not "Swap settings").

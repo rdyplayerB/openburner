@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { connectWithMobileNFC } from "@/lib/mobile/nfc";
 import { useWalletStore } from "@/store/wallet-store";
 import { Nfc, Loader2, X, Download } from "lucide-react";
@@ -13,33 +13,42 @@ export function HostedMobileConnect() {
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showInstructions, setShowInstructions] = useState(false);
-  const [showInstallCard, setShowInstallCard] = useState(true);
+  const [showInstallCard, setShowInstallCard] = useState(() => {
+    try { return sessionStorage.getItem("openburner:install-dismissed") !== "1"; }
+    catch { return true; }
+  });
   const setWallet = useWalletStore((s) => s.setWallet);
   const { isInstalled, isInstallable, installApp, shouldEnablePWA } = usePWA();
-  // Bumped on cancel so a tap that finishes later is ignored.
-  const attemptRef = useRef(0);
+  const cardRead = useRef<AbortController | null>(null);
+  useEffect(() => () => cardRead.current?.abort(), []);
 
   const handleConnect = async () => {
-    const attempt = ++attemptRef.current;
+    if (cardRead.current) return;
+    const controller = new AbortController();
+    cardRead.current = controller;
     setIsConnecting(true);
     setError(null);
     try {
-      const { address, publicKey, keySlot } = await connectWithMobileNFC();
-      if (attempt !== attemptRef.current) return;
+      const { address, publicKey, keySlot } = await connectWithMobileNFC(controller.signal);
+      if (controller.signal.aborted) return;
       setWallet(address, publicKey, keySlot);
     } catch (err: any) {
-      if (attempt !== attemptRef.current) return;
+      if (controller.signal.aborted) return;
       // Dismissing the system NFC sheet isn't an error worth a dialog.
       if (err?.code !== "NFC_CANCELLED") {
         setError(err?.message || "Couldn't read your Burner card.");
       }
     } finally {
-      if (attempt === attemptRef.current) setIsConnecting(false);
+      if (cardRead.current === controller) {
+        cardRead.current = null;
+        setIsConnecting(false);
+      }
     }
   };
 
   const handleCancel = () => {
-    attemptRef.current++;
+    cardRead.current?.abort();
+    cardRead.current = null;
     setIsConnecting(false);
     setError(null);
   };
@@ -63,7 +72,10 @@ export function HostedMobileConnect() {
           </span>
         </button>
         <button
-          onClick={() => setShowInstallCard(false)}
+          onClick={() => {
+            setShowInstallCard(false);
+            try { sessionStorage.setItem("openburner:install-dismissed", "1"); } catch { /* storage unavailable */ }
+          }}
           className="sw-icon-btn p-2.5 mr-2 shrink-0"
           aria-label="Dismiss install suggestion"
         >
@@ -78,7 +90,7 @@ export function HostedMobileConnect() {
         subline={
           isConnecting
             ? "Hold your card flat against the top of your phone until it buzzes."
-            : "Tap your Burner card to your phone."
+            : "Tap the button below, then hold your Burner card against the back of your phone."
         }
         action={
           <>

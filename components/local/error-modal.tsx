@@ -9,6 +9,7 @@ interface ErrorModalProps {
   mode?: "bridge" | "gateway" | null;
   onClose: () => void;
   onTryAgain?: () => void;
+  onUsePhone?: () => void;
 }
 
 /** Plain-language title and one next step for a failed card connection. */
@@ -37,7 +38,7 @@ function explain(error: string, mode?: "bridge" | "gateway" | null): { title: st
   return { title: "Couldn't connect", hint: "Check your reader and card, then try again." };
 }
 
-export function ErrorModal({ error, mode, onClose, onTryAgain }: ErrorModalProps) {
+export function ErrorModal({ error, mode, onClose, onTryAgain, onUsePhone }: ErrorModalProps) {
   if (!error) return null;
   const { title, hint } = explain(error, mode);
 
@@ -59,6 +60,11 @@ export function ErrorModal({ error, mode, onClose, onTryAgain }: ErrorModalProps
         <button onClick={onTryAgain || onClose} className="sw-btn-primary w-full py-3.5 mt-5 text-sm">
           Try again
         </button>
+        {mode === "bridge" && onUsePhone && (
+          <button onClick={onUsePhone} className="sw-btn-ghost w-full py-3.5 mt-3 text-sm">
+            Use a phone instead
+          </button>
+        )}
         <button
           onClick={onClose}
           className="w-full py-3 mt-1 text-sm font-semibold text-(--sw-ink-soft) hover:text-(--sw-ink) transition-colors"

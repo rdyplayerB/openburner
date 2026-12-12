@@ -25,7 +25,7 @@ export interface Knobs {
   /** Swap price impact in percent. */
   priceImpact: number;
   /** Phone-gateway link while connected (executor-away shows the reconnect banner). */
-  phoneLink: "connected" | "executor-away";
+  phoneLink: "connected" | "executor-away" | "closed";
   /** Delay for anything that would hit the network, ms. */
   latency: number;
 }

@@ -1,6 +1,7 @@
 {
   "name": "OpenBurner - Mobile Wallet",
   "short_name": "OpenBurner",
+  "id": "/",
   "description": "An open-source app for your Burner Ethereum card. Tap your card to check balances, send, swap and connect to apps.",
   "start_url": "/",
   "display": "standalone",
@@ -37,20 +38,6 @@
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
-    }
-  ],
-  "screenshots": [
-    {
-      "src": "/screenshots/mobile-connect.png",
-      "sizes": "390x844",
-      "type": "image/png",
-      "form_factor": "narrow"
-    },
-    {
-      "src": "/screenshots/mobile-dashboard.png",
-      "sizes": "390x844",
-      "type": "image/png",
-      "form_factor": "narrow"
     }
   ],
   "shortcuts": [

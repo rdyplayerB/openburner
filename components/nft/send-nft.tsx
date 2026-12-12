@@ -2,9 +2,10 @@
 
 import { useState, useEffect } from "react";
 import { ethers } from "ethers";
-import { feeFields } from "@/lib/card/tx";
+import { quoteGas } from "@/lib/send-transfer";
+import { UncertainTransaction } from "../uncertain-transaction";
 import { useWalletStore } from "@/store/wallet-store";
-import { recordActivity, settleActivity } from "@/store/activity-store";
+import { recordActivity, settleActivity, receiptStatus } from "@/store/activity-store";
 import { PinInput } from "../pin-input";
 import { CheckCircle2, Clock, ExternalLink, X, XCircle, ArrowLeft, Loader2 } from "lucide-react";
 import { useEnvironment } from "@/hooks/use-environment";
@@ -15,9 +16,9 @@ import { ChainLogo } from "@/components/common/token-icon";
 import { getProvider } from "@/lib/provider";
 import { getChainDisplayName, getExplorerTxUrl, getNativeSymbol } from "@/lib/supported-chains";
 import { friendlyTxError, isRetryablePinError } from "@/lib/tx-errors";
-import { broadcastSigned, BroadcastUncertainError, UNCERTAIN_SEND_MESSAGE } from "@/lib/broadcast";
-import { formatTokenBalance } from "@/lib/format-utils";
+import { broadcastSigned, BroadcastUncertainError } from "@/lib/broadcast";
 import {
+  sameSession,
   RecipientField,
   RecipientReview,
   useRecipient,
@@ -32,8 +33,7 @@ interface Review {
   to: string;
   ens: string | null;
   quantity: string;
-  data: string;
-  gasLimit: bigint;
+  transaction: ethers.TransactionRequest;
   feeWei: bigint;
 }
 
@@ -52,11 +52,10 @@ export function SendNft({
   onSuccess: () => void;
 }) {
   const environment = useEnvironment();
-  const address = useWalletStore((s) => s.address);
-  const rpcUrl = useWalletStore((s) => s.rpcUrl);
-  const chainId = useWalletStore((s) => s.chainId);
-  const keySlot = useWalletStore((s) => s.keySlot);
-  const chainName = useWalletStore((s) => s.chainName);
+  const [session] = useState(() => useWalletStore.getState());
+  const { address, rpcUrl, chainId, keySlot, chainName } = session;
+  const sessionChanged = useWalletStore((s) => !sameSession(session, s));
+  const [uncertainHash, setUncertainHash] = useState<string | null>(null);
   const network = getChainDisplayName(chainId, chainName);
   const nativeSymbol = getNativeSymbol(chainId);
 
@@ -75,9 +74,14 @@ export function SendNft({
   const [signStep, setSignStep] = useState<"prepare" | "sign" | "send">("prepare");
 
   const isMultiEdition = nft.tokenType === "ERC1155";
-  const ownedQty = nft.balance ? parseInt(nft.balance, 10) : 1;
-  const qty = parseInt(quantity, 10);
-  const qtyValid = !isMultiEdition || (/^\d+$/.test(quantity) && qty >= 1 && qty <= ownedQty);
+  const balance = nft.balance ?? "1";
+  const ownedQty = /^\d{1,78}$/.test(balance) ? BigInt(balance) : 0n;
+  const qty = /^\d{1,78}$/.test(quantity) ? BigInt(quantity) : 0n;
+  const qtyValid = !isMultiEdition || (qty > 0n && qty <= ownedQty);
+
+  useEffect(() => {
+    if (sessionChanged && !isSigning && !txHash && !uncertainHash) onClose();
+  }, [sessionChanged, isSigning, txHash, uncertainHash, onClose]);
 
   useEffect(() => {
     setRecents(readRecentRecipients());
@@ -91,7 +95,7 @@ export function SendNft({
   async function handleReview() {
     setSubmitAttempted(true);
     const to = recipient.address;
-    if (!address || !rpcUrl || !to || !qtyValid || isPreparing) return;
+    if (!address || !rpcUrl || !to || !qtyValid || sessionChanged || isPreparing) return;
     setError(null);
     setIsPreparing(true);
     try {
@@ -99,22 +103,17 @@ export function SendNft({
       const amount = isMultiEdition ? String(qty) : "1";
       const data = encodeNftTransfer(nft, address, to, amount);
       const [estimate, feeData, nativeBal] = await Promise.all([
-        provider.estimateGas({ to: nft.contractAddress, data, value: 0n, from: address }).catch((err) => {
-          // A revert here means the transfer would fail on-chain; anything else
-          // (flaky RPC) falls back to a safe limit.
-          if (err?.code === "CALL_EXCEPTION") throw err;
-          return 150000n;
-        }),
+        provider.estimateGas({ to: nft.contractAddress, data, value: 0n, from: address }),
         provider.getFeeData(),
         provider.getBalance(address),
       ]);
-      const gasLimit = (estimate * 120n) / 100n;
-      const feeWei = gasLimit * (feeData.maxFeePerGas ?? feeData.gasPrice ?? 0n);
+      const { gasLimit, feeWei, fields } = quoteGas(chainId, estimate, feeData);
+      const transaction = { to: nft.contractAddress, value: 0n, data, chainId, gasLimit, ...fields };
       if (nativeBal < feeWei) {
-        setError(`You need about ${formatTokenBalance(ethers.formatEther(feeWei))} ${nativeSymbol} to pay the network fee.`);
+        setError(`You need about ${ethers.formatEther(feeWei)} ${nativeSymbol} to pay the network fee.`);
         return;
       }
-      setReview({ to, ens: recipient.ensName, quantity: amount, data, gasLimit, feeWei });
+      setReview({ to, ens: recipient.ensName, quantity: amount, transaction, feeWei });
       setView("review");
     } catch (err: any) {
       setError(friendlyTxError(err, nativeSymbol));
@@ -127,15 +126,9 @@ export function SendNft({
     if (!rpcUrl) return;
     try {
       const receipt = await getProvider(chainId, rpcUrl).waitForTransaction(hash, 1, CONFIRM_TIMEOUT_MS);
-      if (receipt && receipt.status === 0) {
-        settleActivity(hash, { status: "failed" });
-        setView("failed");
-      } else if (receipt) {
-        settleActivity(hash, { status: "success" });
-        setView("done");
-      } else {
-        setView("pending");
-      }
+      const status = receiptStatus(hash, receipt);
+      if (status) settleActivity(hash, { status });
+      setView(status === "success" ? "done" : status ?? "pending");
     } catch {
       // Timed out or the RPC dropped: it may still confirm. Activity keeps it as pending.
       setView("pending");
@@ -143,23 +136,21 @@ export function SendNft({
   }
 
   async function handlePinSubmit(enteredPin: string) {
-    if (!address || !rpcUrl || !review || isSigning) return;
+    if (!address || !rpcUrl || !review || sessionChanged || uncertainHash || isSigning) return;
 
     setPinError(null);
     setIsSigning(true);
     setSignStep("prepare");
     try {
       const provider = getProvider(chainId, rpcUrl);
-      const [nonce, feeData] = await Promise.all([
-        provider.getTransactionCount(address, "pending"),
-        provider.getFeeData(),
-      ]);
-      const base = { to: nft.contractAddress, value: 0n, data: review.data, nonce, chainId, gasLimit: review.gasLimit };
-      const transaction: ethers.TransactionRequest = { ...base, ...feeFields(chainId, feeData) };
+      const nonce = await provider.getTransactionCount(address, "pending");
+      const transaction = { ...review.transaction, nonce };
 
       setSignStep("sign");
       const { signTransactionSmart } = await import("@/lib/smart-signer");
+      if (!sameSession(session, useWalletStore.getState())) return;
       const signedTx = await signTransactionSmart(transaction, keySlot, enteredPin, environment);
+      if (!sameSession(session, useWalletStore.getState())) return;
 
       setSignStep("send");
       const sentHash = await broadcastSigned(provider, signedTx);
@@ -181,7 +172,7 @@ export function SendNft({
         // It may have been sent: keep it in Activity (which settles it) rather than inviting a second send.
         recordActivity({ hash: err.hash, chainId, kind: "nft", label: nft.name, recipient: review.to, ...(isMultiEdition ? { fromAmount: review.quantity } : {}) });
         setShowPinInput(false);
-        setError(UNCERTAIN_SEND_MESSAGE);
+        setUncertainHash(err.hash);
       } else if (isRetryablePinError(err)) {
         setPinError(friendlyTxError(err, nativeSymbol));
       } else {
@@ -191,6 +182,10 @@ export function SendNft({
     } finally {
       setIsSigning(false);
     }
+  }
+
+  if (uncertainHash) {
+    return <UncertainTransaction kind="nft" hash={uncertainHash} onClose={onClose} />;
   }
 
   const explorerUrl = txHash ? getExplorerTxUrl(chainId, txHash) : null;
@@ -324,7 +319,7 @@ export function SendNft({
           <div className="px-5 pb-4 overflow-y-auto overscroll-contain min-h-0 flex-auto">
             <div className="flex flex-col items-center text-center pt-1 pb-5">
               <NftMedia nft={nft} className="w-28 h-28" rounded="rounded-xl" />
-              <p className="mt-3 text-lg font-bold tracking-tight text-(--sw-ink) max-w-full truncate">
+              <p className="mt-3 text-lg font-bold tracking-tight text-(--sw-ink) max-w-full wrap-anywhere">
                 {isMultiEdition && <span className="tabular-nums">{review.quantity} × </span>}
                 {nft.name}
               </p>
@@ -339,7 +334,7 @@ export function SendNft({
             <div className="mb-3">
               {isContract ? (
                 <div className="sw-callout sw-callout-danger" role="alert">
-                  This is the NFT&apos;s own contract, not a wallet. NFTs sent here are usually lost for good.
+                  This is the NFT&apos;s own contract. Go back and enter the recipient&apos;s wallet address.
                 </div>
               ) : isSelf ? (
                 <div className="sw-callout sw-callout-warn">This is your own address. You&apos;ll only pay the network fee.</div>
@@ -358,9 +353,9 @@ export function SendNft({
               </div>
               {fee && (
                 <div className="flex items-center justify-between gap-3 py-3">
-                  <dt className="text-(--sw-ink-soft)">Network fee (max)</dt>
-                  <dd className="sw-num text-(--sw-ink)">
-                    {formatTokenBalance(fee)} {nativeSymbol}
+                  <dt className="text-(--sw-ink-soft)">Max gas fee</dt>
+                  <dd className="sw-num text-right wrap-anywhere text-(--sw-ink)">
+                    {fee} {nativeSymbol}
                   </dd>
                 </div>
               )}
@@ -369,6 +364,7 @@ export function SendNft({
                 <dd className="sw-mono text-xs text-(--sw-ink)">{nft.tokenType}</dd>
               </div>
             </dl>
+            <p className="text-xs text-(--sw-muted)">Some networks charge a separate data fee.</p>
           </div>
 
           <div className="px-5 pt-3 pb-5 border-t border-(--sw-line-soft) shrink-0">
@@ -383,7 +379,7 @@ export function SendNft({
                 setPinError(null);
                 setShowPinInput(true);
               }}
-              disabled={isSigning}
+              disabled={isSigning || isContract}
               className="sw-btn-primary w-full py-3.5 text-sm"
             >
               Confirm and sign
@@ -402,14 +398,14 @@ export function SendNft({
             else setSubmitAttempted(true);
           }}
         >
-          <div className="px-5 pb-4 overflow-y-auto overscroll-contain min-h-0 flex-auto space-y-5">
+          <fieldset disabled={isPreparing} className="px-5 pb-4 overflow-y-auto overscroll-contain min-w-0 min-h-0 flex-auto space-y-5">
             {/* NFT preview */}
             <div className="flex items-center gap-3 rounded-xl bg-(--sw-fill) p-3">
               <NftMedia nft={nft} className="w-14 h-14 shrink-0" rounded="rounded-lg" />
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold text-(--sw-ink) truncate">{nft.name}</p>
                 {nft.collectionName && <p className="text-xs text-(--sw-ink-soft) truncate">{nft.collectionName}</p>}
-                <p className="text-xs text-(--sw-muted) mt-0.5">
+                <p className="text-xs text-(--sw-muted) mt-0.5 wrap-anywhere">
                   <span className="sw-mono">{nft.tokenType}</span>
                   {isMultiEdition ? ` · You own ${ownedQty}` : ""}
                 </p>
@@ -422,7 +418,7 @@ export function SendNft({
                   <label htmlFor="send-nft-qty" className="sw-label">
                     Quantity
                   </label>
-                  <button type="button" onClick={() => setQuantity(String(ownedQty))} className="sw-link text-xs">
+                  <button type="button" onClick={() => setQuantity(String(ownedQty))} className="sw-link text-xs text-right wrap-anywhere min-w-0 ml-3">
                     Max ({ownedQty})
                   </button>
                 </div>
@@ -432,17 +428,14 @@ export function SendNft({
                     type="text"
                     inputMode="numeric"
                     value={quantity}
-                    onChange={(e) => {
-                      const v = e.target.value.replace(/\D/g, "");
-                      setQuantity(v);
-                    }}
+                    onChange={(e) => setQuantity(e.target.value)}
                     autoComplete="off"
                     aria-invalid={!qtyValid}
                     className="sw-field-input sw-num text-sm"
                   />
                 </div>
                 {!qtyValid && quantity !== "" && (
-                  <p className="text-xs text-(--sw-down) mt-1.5">Enter a number from 1 to {ownedQty}.</p>
+                  <p className="text-xs text-(--sw-down) mt-1.5">Enter a whole number from 1 to {ownedQty}.</p>
                 )}
               </div>
             )}
@@ -457,7 +450,7 @@ export function SendNft({
                 setRecents([]);
               }}
             />
-          </div>
+          </fieldset>
 
           <div className="px-5 pt-3 pb-5 border-t border-(--sw-line-soft) shrink-0">
             {error && (

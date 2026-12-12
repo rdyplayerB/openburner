@@ -1,9 +1,7 @@
-import { log } from "./log";
-
-// Direct WebSocket communication with HaLo Bridge
-// This provides direct communication with the bridge for Burner card operations
+import type { HaloExec } from "./card/keys";
 
 const BRIDGE_WS_URL = "ws://127.0.0.1:32868/ws";
+const NO_CARD = "No Burner card detected. Please place your Burner card on the reader and try again.";
 
 interface BridgeMessage {
   event: string;
@@ -11,167 +9,164 @@ interface BridgeMessage {
   data: any;
 }
 
-let ws: any = null;
-let currentHandle: string | null = null;
-const messageCallbacks: Map<string, (data: any) => void> = new Map();
+interface BridgeSession {
+  ready: Promise<void>;
+  handle: string | null;
+  failure?: Error;
+  exec: HaloExec;
+  close: (reason?: Error) => void;
+}
 
-/**
- * Check if a card is currently connected to the bridge
- */
+let active: BridgeSession | null = null;
+
 export function isCardConnected(): boolean {
-  return currentHandle !== null;
+  return !!active?.handle;
 }
 
-/**
- * Check if the bridge is running and accessible
- */
+/** A short availability probe, independent of any card read in progress. */
 export async function isBridgeRunning(): Promise<boolean> {
+  if (typeof window === "undefined") return false;
   return new Promise((resolve) => {
-    if (typeof window === 'undefined') {
-      resolve(false);
-      return;
-    }
-
+    let socket: WebSocket;
     try {
-      const testWs = new WebSocket(BRIDGE_WS_URL);
-      
-      testWs.onopen = () => {
-        testWs.close();
-        resolve(true);
-      };
-      
-      testWs.onerror = () => {
-        resolve(false);
-      };
-      
-      // Timeout after 500ms
-      setTimeout(() => {
-        testWs.close();
-        resolve(false);
-      }, 500);
-    } catch (error) {
+      socket = new window.WebSocket(BRIDGE_WS_URL);
+    } catch {
       resolve(false);
+      return;
     }
+    const timeout = setTimeout(() => finish(false), 500);
+    function finish(running: boolean) {
+      clearTimeout(timeout);
+      socket.onopen = socket.onerror = socket.onclose = null;
+      socket.close();
+      resolve(running);
+    }
+    socket.onopen = () => finish(true);
+    socket.onerror = socket.onclose = () => finish(false);
   });
 }
 
-export async function connectToBridge(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (typeof window === 'undefined') {
-      reject(new Error("Bridge connection only works in browser"));
-      return;
-    }
+/** A socket, its handle and every pending command belong to exactly one attempt. */
+function startSession(signal?: AbortSignal): BridgeSession {
+  if (signal?.aborted) throw new DOMException("Card read cancelled", "AbortError");
+  if (typeof window === "undefined") throw new Error("Bridge connection only works in browser");
+  if (active) throw new Error("The USB reader is busy. Wait for the current operation to finish.");
 
-    // Use browser WebSocket
-    const WebSocket = (window as any).WebSocket;
-    ws = new WebSocket(BRIDGE_WS_URL);
+  const socket = new window.WebSocket(BRIDGE_WS_URL);
+  const pending = new Map<string, (error: Error | null, result?: any) => void>();
+  const abort = () => close(new DOMException("Card read cancelled", "AbortError"));
+  const timeout = setTimeout(() => close(new Error(NO_CARD)), 2000);
 
-    ws.onopen = () => {
-      log.debug("[Bridge] Connected");
-    };
+  let rejectReady: (error: Error) => void;
+  const ready = new Promise<void>((resolve, reject) => {
+    rejectReady = reject;
+    socket.onmessage = (event) => {
+      if (session.failure) return;
+      let msg: BridgeMessage;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        close(new Error("Invalid response from HaLo Bridge. Please try again."));
+        return;
+      }
 
-    ws.onmessage = (event: MessageEvent) => {
-      const msg: BridgeMessage = JSON.parse(event.data);
-
-      if (msg.event === "handle_added") {
-        currentHandle = msg.data.handle;
-        log.debug("[Bridge] Card detected");
-        resolve();
-      } else if (msg.event === "exec_success" && msg.uid) {
-        const callback = messageCallbacks.get(msg.uid);
-        if (callback) {
-          callback(msg.data.res);
-          messageCallbacks.delete(msg.uid);
+      if (msg?.event === "handle_added") {
+        const handle = msg.data?.handle;
+        if (!session.handle && typeof handle === "string" && handle) {
+          session.handle = handle;
+          clearTimeout(timeout);
+          resolve();
         }
-      } else if (msg.event === "exec_exception" && msg.uid) {
-        const callback = messageCallbacks.get(msg.uid);
-        if (callback) {
-          // Check if it's a password error - handle it directly instead of opening popup
-          const errorMsg = msg.data.exception?.message || "";
-          if (errorMsg.includes("ERROR_CODE_WRONG_PWD")) {
-            callback({ error: "Incorrect PIN. Please try again." });
-            messageCallbacks.delete(msg.uid);
-            return;
-          } else if (errorMsg.includes("NEEDS_CONSENT")) {
-            // Open consent page in a new window for PIN entry
-            const consentUrl = `http://localhost:32868/consent?uid=${msg.uid}`;
-            window.open(consentUrl, "Burner PIN", "width=400,height=600");
-            // Don't delete callback - wait for consent completion
-            return;
+      } else if (msg?.event === "handle_removed" && session.handle && msg.data?.handle === session.handle) {
+        close(new Error(NO_CARD));
+      } else if (msg?.uid) {
+        const complete = pending.get(msg.uid);
+        if (!complete) return;
+        if (msg.event === "exec_success") {
+          const result = msg.data?.res;
+          complete(result?.error ? new Error(result.error) : null, result);
+        } else if (msg.event === "exec_exception") {
+          const message = String(msg.data?.exception?.message || "Bridge command failed");
+          if (message.includes("ERROR_CODE_WRONG_PWD")) {
+            complete(new Error("Incorrect PIN. Please try again."));
+          } else if (message.includes("NEEDS_CONSENT")) {
+            // Keep the command pending through consent_success until exec_success.
+            window.open(`http://localhost:32868/consent?uid=${msg.uid}`, "Burner PIN", "width=400,height=600");
+          } else {
+            complete(new Error(message));
           }
-          callback({ error: msg.data.exception.message });
-          messageCallbacks.delete(msg.uid);
         }
-      } else if (msg.event === "consent_success" && msg.uid) {
-        // PIN consent granted — exec_success will follow
       }
     };
-
-    ws.onerror = () => {
-      log.warn("[Bridge] Connection error");
-      reject(new Error("Failed to connect to HaLo Bridge"));
-    };
-
-    ws.onclose = () => {
-      currentHandle = null;
-    };
-
-    // Check immediately if bridge is already connected and has a card
-    if (currentHandle) {
-      resolve();
-      return;
-    }
-
-    // Timeout if no chip detected within 2 seconds (fast but gives card time to be detected)
-    setTimeout(() => {
-      if (!currentHandle) {
-        reject(new Error("No Burner card detected. Please place your Burner card on the reader and try again."));
-      }
-    }, 2000);
   });
-}
 
-export async function execBridgeCommand(command: any): Promise<any> {
-  return new Promise((resolve, reject) => {
-    if (!ws || !currentHandle) {
-      reject(new Error("Not connected to bridge or no card present"));
-      return;
-    }
+  function close(reason = new Error("HaLo Bridge disconnected. Please try again.")) {
+    if (session.failure) return;
+    session.failure = reason;
+    if (active === session) active = null;
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
+    socket.onmessage = socket.onerror = socket.onclose = null;
+    rejectReady(reason);
+    for (const complete of pending.values()) complete(reason);
+    socket.close();
+  }
+
+  async function exec(command: Record<string, unknown>): Promise<any> {
+    if (session.failure) throw session.failure;
+    if (!session.handle) throw new Error("Not connected to bridge or no card present");
 
     const uid = crypto.randomUUID();
-    const message = {
-      uid,
-      type: "exec_halo",
-      handle: currentHandle,
-      command,
-    };
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => close(new Error("Command timeout")), 30000);
+      pending.set(uid, (error, result) => {
+        clearTimeout(timer);
+        pending.delete(uid);
+        if (error) reject(error);
+        else resolve(result);
+      });
 
-    messageCallbacks.set(uid, (data) => {
-      if (data.error) {
-        reject(new Error(data.error));
-      } else {
-        resolve(data);
+      try {
+        socket.send(JSON.stringify({ uid, type: "exec_halo", handle: session.handle, command }));
+      } catch {
+        close(new Error("Failed to send command to HaLo Bridge. Please try again."));
       }
     });
+  }
 
-    ws.send(JSON.stringify(message));
-
-    // Timeout after 30 seconds
-    setTimeout(() => {
-      if (messageCallbacks.has(uid)) {
-        messageCallbacks.delete(uid);
-        reject(new Error("Command timeout"));
-      }
-    }, 30000);
-  });
+  const session: BridgeSession = { ready, handle: null, exec, close };
+  active = session;
+  socket.onerror = () => close(new Error("Failed to connect to HaLo Bridge"));
+  socket.onclose = () => close();
+  signal?.addEventListener("abort", abort, { once: true });
+  return session;
 }
 
-export function disconnectBridge() {
-  if (ws) {
-    ws.close();
-    ws = null;
-    currentHandle = null;
-    messageCallbacks.clear();
+/** Keep a scan's fallback commands and cleanup bound to the socket it opened. */
+export async function withBridge<T>(operation: (exec: HaloExec) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const session = startSession(signal);
+  try {
+    await session.ready;
+    const result = await operation(session.exec);
+    if (session.failure) throw session.failure;
+    return result;
+  } catch (error) {
+    // A scan can otherwise report "no keys" after a transport failure or abort.
+    throw session.failure ?? error;
+  } finally {
+    session.close();
   }
 }
 
+export async function connectToBridge(): Promise<void> {
+  return startSession().ready;
+}
+
+export async function execBridgeCommand(command: any): Promise<any> {
+  if (!active) throw new Error("Not connected to bridge or no card present");
+  return active.exec(command);
+}
+
+export function disconnectBridge() {
+  active?.close();
+}

@@ -1,3 +1,4 @@
+import { AFFILIATE_FEE_BPS, AFFILIATE_FEE_RECIPIENT } from '@/lib/swap-fee';
 import { NextRequest, NextResponse } from 'next/server';
 import { ethers } from 'ethers';
 import { rateLimit } from '@/lib/rate-limit';
@@ -84,9 +85,8 @@ export async function GET(request: NextRequest) {
     zeroXUrl.searchParams.set('taker', takerAddress);
     zeroXUrl.searchParams.set('chainId', chainId);
 
-    // Platform fee: 0.88%, taken in the sell token
-    zeroXUrl.searchParams.set('swapFeeRecipient', '0x084A66020a0CAc73a7161dD473740C82295683Fb');
-    zeroXUrl.searchParams.set('swapFeeBps', '88');
+    zeroXUrl.searchParams.set('swapFeeRecipient', AFFILIATE_FEE_RECIPIENT);
+    zeroXUrl.searchParams.set('swapFeeBps', String(AFFILIATE_FEE_BPS));
     zeroXUrl.searchParams.set('swapFeeToken', convertedSellToken);
 
     if (endpoint === 'quote') {

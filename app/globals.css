@@ -78,13 +78,13 @@
     --sw-surface: #ffffff;
     --sw-ink: #111114;
     --sw-ink-soft: #5b5b62;
-    --sw-muted: #9a9aa2;
+    --sw-muted: #66666f;
     --sw-line: rgba(17, 17, 20, 0.14);
     --sw-line-soft: rgba(17, 17, 20, 0.08);
     --sw-accent: #e4572e;
     --sw-accent-press: #c94a26;
-    --sw-up: #1f9d57;
-    --sw-down: #d8442b;
+    --sw-up: #147740;
+    --sw-down: #ba3923;
     /* Button fill / small accent text tuned for 4.5:1 contrast (WCAG AA). */
     --sw-accent-fill: #cc4a22;
     --sw-accent-fill-hover: #b9431e;
@@ -93,7 +93,7 @@
     /* Quiet fills for chips, inputs and disabled controls. */
     --sw-fill: rgba(17, 17, 20, 0.04);
     --sw-fill-strong: rgba(17, 17, 20, 0.08);
-    --sw-warn: #a86a12;
+    --sw-warn: #86510a;
     --sw-warn-bg: rgba(225, 163, 30, 0.12);
     --sw-down-bg: rgba(216, 68, 43, 0.08);
     --sw-up-bg: rgba(31, 157, 87, 0.1);
@@ -108,7 +108,7 @@
     --sw-surface: #161619;
     --sw-ink: #f2f2f4;
     --sw-ink-soft: #a6a6ae;
-    --sw-muted: #6c6c75;
+    --sw-muted: #9999a4;
     --sw-line: rgba(255, 255, 255, 0.16);
     --sw-line-soft: rgba(255, 255, 255, 0.08);
     --sw-accent: #ff6b35;
@@ -156,6 +156,10 @@
 }
 @layer base {
   body { text-wrap: pretty; }
+  :is(button, a, [role="radio"]):focus-visible {
+    outline: 2px solid var(--sw-accent-ink);
+    outline-offset: 2px;
+  }
   h1, h2, h3, h4, h5, h6, legend { text-wrap: balance; }
 }
 

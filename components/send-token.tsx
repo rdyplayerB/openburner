@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo, useRef, type RefObject } from "react";
 import { ethers } from "ethers";
-import { feeFields } from "@/lib/card/tx";
+import { prepareTransfer, sameSession } from "@/lib/send-transfer";
 import { useWalletStore } from "@/store/wallet-store";
 import { PinInput } from "./pin-input";
 import { X, ArrowLeft, Loader2, ChevronDown, ArrowUpDown, ClipboardPaste } from "lucide-react";
@@ -16,7 +16,8 @@ import { TokenSelector } from "./token-selector";
 import { getProvider } from "@/lib/provider";
 import { parseAmount, formatAmountForInput, getNativeGasReserve, truncateToDecimals } from "@/lib/amount";
 import { friendlyTxError, isRetryablePinError } from "@/lib/tx-errors";
-import { broadcastSigned, BroadcastUncertainError, UNCERTAIN_SEND_MESSAGE } from "@/lib/broadcast";
+import { broadcastSigned, BroadcastUncertainError } from "@/lib/broadcast";
+import { UncertainTransaction } from "./uncertain-transaction";
 import { recordActivity } from "@/store/activity-store";
 import { getChainDisplayName, getNativeSymbol } from "@/lib/supported-chains";
 import { looksLikeEns, resolveEns } from "@/lib/ens";
@@ -35,15 +36,15 @@ interface Token {
 type PriceMap = { [symbol: string]: number };
 type ImageMap = { [symbolUpper: string]: string };
 
-const erc20 = new ethers.Interface(["function transfer(address to, uint256 amount) returns (bool)"]);
+export { sameSession };
 
 interface Review {
   to: string;
   ens: string | null;
   amount: string;
   amountWei: bigint;
-  gasLimit: bigint;
-  /** Worst-case fee in native wei (gasLimit × max fee). */
+  transaction: ethers.TransactionRequest;
+  /** Execution gas cap, excluding any separate data fees. */
   feeWei: bigint;
 }
 
@@ -341,11 +342,10 @@ export function SendToken({
   onSubmitted: (tx: TransactionSummary) => void;
 }) {
   const environment = useEnvironment();
-  const address = useWalletStore((s) => s.address);
-  const rpcUrl = useWalletStore((s) => s.rpcUrl);
-  const chainId = useWalletStore((s) => s.chainId);
-  const keySlot = useWalletStore((s) => s.keySlot);
-  const chainName = useWalletStore((s) => s.chainName);
+  // The selected token, balance and review all belong to this wallet and chain.
+  const [session] = useState(() => useWalletStore.getState());
+  const { address, rpcUrl, chainId, keySlot, chainName } = session;
+  const sessionChanged = useWalletStore((s) => !sameSession(session, s));
 
   const [token, setToken] = useState<Token>(initialToken);
   const isNative = token.address === "native";
@@ -372,8 +372,13 @@ export function SendToken({
   const [showPinInput, setShowPinInput] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
   const [isSigning, setIsSigning] = useState(false);
+  const [uncertainHash, setUncertainHash] = useState<string | null>(null);
   const [signStep, setSignStep] = useState<"prepare" | "sign" | "send">("prepare");
   const amountRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (sessionChanged && !isSigning && !uncertainHash) onClose();
+  }, [sessionChanged, isSigning, uncertainHash, onClose]);
 
   useEffect(() => {
     setRecents(readRecentRecipients());
@@ -450,16 +455,10 @@ export function SendToken({
     }
   }
 
-  function buildCall(to: string, value: bigint): { to: string; value: bigint; data: string } {
-    return isNative
-      ? { to, value, data: "0x" }
-      : { to: token.address, value: 0n, data: erc20.encodeFunctionData("transfer", [to, value]) };
-  }
-
   /** Validate locally, then estimate gas + fee and show the review step. */
   async function handleReview() {
     setSubmitAttempted(true);
-    if (!address || !rpcUrl || isPreparing) return;
+    if (!address || !rpcUrl || sessionChanged || isPreparing || isMaxLoading) return;
     setError(null);
     const to = recipient.address;
     if (!to || !amountValid || amountWei === null) return;
@@ -467,27 +466,18 @@ export function SendToken({
     setIsPreparing(true);
     try {
       const provider = getProvider(chainId, rpcUrl);
-      const call = buildCall(to, amountWei);
-      const [estimate, feeData, nativeBal] = await Promise.all([
-        provider.estimateGas({ ...call, from: address }).catch((err) => {
-          // A plain native transfer to an EOA always costs 21000 on L1-style chains.
-          // A revert means the recipient contract refuses it: don't send anyway.
-          if (isNative && err?.code !== "INSUFFICIENT_FUNDS" && err?.code !== "CALL_EXCEPTION") return 21000n;
-          throw err;
-        }),
-        provider.getFeeData(),
-        isNative ? Promise.resolve(balanceWei) : provider.getBalance(address),
-      ]);
-      const gasLimit = isNative && estimate === 21000n ? 21000n : (estimate * 120n) / 100n;
-      const gasPrice = feeData.maxFeePerGas ?? feeData.gasPrice ?? 0n;
-      const feeWei = gasLimit * gasPrice;
-
-      const needed = isNative ? amountWei + feeWei : feeWei;
-      if (nativeBal < needed) {
+      const { transaction, feeWei } = await prepareTransfer(provider, {
+        chainId,
+        from: address,
+        tokenAddress: token.address,
+        to,
+        amountWei,
+      });
+      if (!transaction) {
         setError(
           isNative
-            ? `Not enough ${nativeSymbol} for this amount plus the network fee (~${formatTokenBalance(ethers.formatEther(feeWei))} ${nativeSymbol}). Try a smaller amount or use Max.`
-            : `You need about ${formatTokenBalance(ethers.formatEther(feeWei))} ${nativeSymbol} to pay the network fee.`
+            ? `Not enough ${nativeSymbol} for this amount plus the network fee (~${formatAmountForInput(feeWei, 18)} ${nativeSymbol}). Try a smaller amount or use Max.`
+            : `You need about ${formatAmountForInput(feeWei, 18)} ${nativeSymbol} to pay the network fee.`
         );
         return;
       }
@@ -495,9 +485,9 @@ export function SendToken({
       setReview({
         to,
         ens: recipient.ensName,
-        amount: truncateToDecimals(amount, token.decimals),
+        amount: formatAmountForInput(amountWei, token.decimals),
         amountWei,
-        gasLimit,
+        transaction,
         feeWei,
       });
     } catch (err: any) {
@@ -508,29 +498,21 @@ export function SendToken({
   }
 
   async function handlePinSubmit(enteredPin: string) {
-    if (!address || !rpcUrl || !review || isSigning) return;
+    if (!address || !rpcUrl || !review || sessionChanged || uncertainHash || isSigning) return;
 
     setPinError(null);
     setIsSigning(true);
     setSignStep("prepare");
     try {
       const provider = getProvider(chainId, rpcUrl);
-      const [nonce, feeData] = await Promise.all([
-        provider.getTransactionCount(address, "pending"),
-        provider.getFeeData(),
-      ]);
-      const call = buildCall(review.to, review.amountWei);
-      const transaction: ethers.TransactionRequest = {
-        ...call,
-        nonce,
-        chainId,
-        gasLimit: review.gasLimit,
-        ...feeFields(chainId, feeData),
-      };
+      const nonce = await provider.getTransactionCount(address, "pending");
+      const transaction = { ...review.transaction, nonce };
 
       setSignStep("sign");
       const { signTransactionSmart } = await import("@/lib/smart-signer");
+      if (!sameSession(session, useWalletStore.getState())) return;
       const signedTx = await signTransactionSmart(transaction, keySlot, enteredPin, environment);
+      if (!sameSession(session, useWalletStore.getState())) return;
 
       setSignStep("send");
       const txHash = await broadcastSigned(provider, signedTx);
@@ -549,7 +531,7 @@ export function SendToken({
         // It may have been sent: keep it in Activity (which settles it) rather than inviting a second send.
         recordActivity({ hash: err.hash, chainId, kind: "send", fromToken: token.symbol, fromAmount: review.amount, recipient: review.to });
         setShowPinInput(false);
-        setError(UNCERTAIN_SEND_MESSAGE);
+        setUncertainHash(err.hash);
       } else if (isRetryablePinError(err)) {
         // Keep the PIN dialog open for another try.
         setPinError(friendlyTxError(err, nativeSymbol));
@@ -576,8 +558,10 @@ export function SendToken({
   else if (!recipient.trimmed) cta = "Enter a recipient";
   else if (recipient.resolving) cta = "Checking…";
   else if (!recipient.address) cta = recipient.isEns ? "Name not found" : "Enter a valid address";
-  else if (isPreparing) cta = "Checking…";
+  else if (isPreparing || isMaxLoading) cta = "Checking…";
   else ctaReady = true;
+
+  if (uncertainHash) return <UncertainTransaction kind="send" hash={uncertainHash} onClose={onClose} />;
 
   return (
     <Modal
@@ -640,7 +624,10 @@ export function SendToken({
             else setSubmitAttempted(true);
           }}
         >
-          <div className="px-5 pb-4 overflow-y-auto overscroll-contain min-h-0 flex-auto">
+          <fieldset
+            disabled={isPreparing || isMaxLoading}
+            className="px-5 pb-4 overflow-y-auto overscroll-contain min-w-0 min-h-0 flex-auto"
+          >
             {/* Token + amount */}
             <div className="flex items-center justify-between gap-2 mb-3">
               {canSwitchToken ? (
@@ -665,7 +652,7 @@ export function SendToken({
                   type="button"
                   onClick={toggleUsd}
                   className="sw-icon-btn px-2 py-1.5 text-xs font-semibold gap-1"
-                  aria-label={usdMode ? `Enter amount in ${token.symbol}` : "Enter amount in US dollars"}
+                  aria-label={usdMode ? `Enter amount in ${token.symbol}` : "Enter amount in USD"}
                 >
                   <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
                   {usdMode ? token.symbol : "USD"}
@@ -706,7 +693,7 @@ export function SendToken({
                 onClick={handleMax}
                 disabled={isMaxLoading || balanceWei === 0n}
                 className="sw-link text-xs"
-                aria-label={isNative ? "Use maximum amount, keeping enough for the network fee" : "Use maximum amount"}
+                aria-label={isNative ? "Max, keeping enough for the network fee" : "Max, use the full balance"}
                 title={isNative ? `Keeps a little ${nativeSymbol} back for the network fee` : undefined}
               >
                 {isMaxLoading ? "…" : "Max"}
@@ -723,7 +710,7 @@ export function SendToken({
                 setRecents([]);
               }}
             />
-          </div>
+          </fieldset>
 
           {/* Action, always in reach */}
           <div className="px-5 pt-3 pb-5 border-t border-(--sw-line-soft) shrink-0">
@@ -853,13 +840,14 @@ function ReviewStep({
   isSigning: boolean;
   onConfirm: () => void;
 }) {
-  const fee = ethers.formatEther(review.feeWei);
+  const fee = formatAmountForInput(review.feeWei, 18);
   const feeUsd = nativePrice ? parseFloat(fee) * nativePrice : null;
   const amountUsd = price ? parseFloat(review.amount) * price : null;
-  const total = isNative ? ethers.formatEther(review.amountWei + review.feeWei) : null;
+  const total = isNative ? formatAmountForInput(review.amountWei + review.feeWei, 18) : null;
   const to = review.to.toLowerCase();
   const isSelf = !!ownAddress && to === ownAddress.toLowerCase();
   const isContract = contractAddresses.includes(to);
+  const [contractConfirmed, setContractConfirmed] = useState(false);
 
   return (
     <div className="flex flex-col min-h-0 flex-auto">
@@ -867,7 +855,7 @@ function ReviewStep({
         <div className="flex flex-col items-center text-center pt-2 pb-5">
           <TokenIcon symbol={token.symbol} url={tokenImage} size="lg" chainId={chainId} />
           <p
-            className={`mt-3 font-bold tracking-tight text-(--sw-ink) break-all tabular-nums ${
+            className={`mt-3 font-bold tracking-tight text-(--sw-ink) wrap-anywhere tabular-nums ${
               review.amount.length <= 9 ? "text-4xl" : review.amount.length <= 14 ? "text-3xl" : "text-2xl"
             }`}
           >
@@ -886,7 +874,16 @@ function ReviewStep({
         <div className="space-y-2 mb-3">
           {isContract ? (
             <div className="sw-callout sw-callout-danger" role="alert">
-              This is a token contract, not a wallet. Tokens sent here are usually lost for good.
+              This address belongs to a token contract. Sending directly to it can permanently lock your funds.
+              <label className="flex items-start gap-2 mt-2 cursor-pointer font-medium">
+                <input
+                  type="checkbox"
+                  className="shrink-0 size-4 accent-(--sw-accent-fill)"
+                  checked={contractConfirmed}
+                  onChange={(event) => setContractConfirmed(event.target.checked)}
+                />
+                I verified this contract accepts direct {token.symbol} transfers.
+              </label>
             </div>
           ) : isSelf ? (
             <div className="sw-callout sw-callout-warn">This is your own address. You&apos;ll only pay the network fee.</div>
@@ -903,11 +900,17 @@ function ReviewStep({
               {network}
             </dd>
           </div>
-          <div className="flex items-center justify-between gap-3 py-3">
-            <dt className="text-(--sw-ink-soft)">Network fee (max)</dt>
-            <dd className="text-right">
+          {!isNative && (
+            <div className="py-3">
+              <dt className="text-(--sw-ink-soft) mb-1">Token contract</dt>
+              <dd><AddressText address={token.address} className="text-xs" /></dd>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-3">
+            <dt className="text-(--sw-ink-soft) shrink-0">Max gas fee</dt>
+            <dd className="ml-auto text-right wrap-anywhere">
               <span className="sw-num text-(--sw-ink)">
-                {formatTokenBalance(fee)} {nativeSymbol}
+                {fee} {nativeSymbol}
               </span>
               {feeUsd !== null && isFinite(feeUsd) && (
                 <span className="block text-xs text-(--sw-muted) sw-num">≈ {formatUsd(feeUsd)}</span>
@@ -915,14 +918,15 @@ function ReviewStep({
             </dd>
           </div>
           {total && (
-            <div className="flex items-center justify-between gap-3 py-3">
-              <dt className="font-semibold text-(--sw-ink)">Total (max)</dt>
-              <dd className="sw-num font-semibold text-(--sw-ink)">
-                {formatTokenBalance(total)} {nativeSymbol}
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-3">
+              <dt className="font-semibold text-(--sw-ink) shrink-0">Amount + max gas</dt>
+              <dd className="sw-num ml-auto font-semibold text-(--sw-ink) text-right wrap-anywhere">
+                {total} {nativeSymbol}
               </dd>
             </div>
           )}
         </dl>
+        <p className="text-xs text-(--sw-muted) mt-1">Some networks charge a separate data fee.</p>
       </div>
 
       <div className="px-5 pt-3 pb-5 border-t border-(--sw-line-soft) shrink-0">
@@ -931,7 +935,7 @@ function ReviewStep({
             {error}
           </div>
         )}
-        <button onClick={onConfirm} disabled={isSigning} className="sw-btn-primary w-full py-3.5 text-sm">
+        <button onClick={onConfirm} disabled={isSigning || (isContract && !contractConfirmed)} className="sw-btn-primary w-full py-3.5 text-sm">
           Confirm and sign
         </button>
         <p className="text-xs text-(--sw-muted) text-center mt-2.5">

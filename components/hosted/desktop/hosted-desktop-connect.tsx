@@ -5,7 +5,7 @@ import { useWalletStore } from "@/store/wallet-store";
 import { Loader2, Smartphone } from "lucide-react";
 import { QRDisplay } from "@/components/local/qr-display";
 import { useGatewayPairing } from "@/hooks/use-gateway-pairing";
-import { ConnectLayout, CheckRow } from "@/components/connect/connect-layout";
+import { ConnectLayout, PhoneSteps } from "@/components/connect/connect-layout";
 
 export function HostedDesktopConnect() {
   const setWallet = useWalletStore((s) => s.setWallet);
@@ -26,18 +26,12 @@ export function HostedDesktopConnect() {
   return (
     <>
       <ConnectLayout
-        subline="Use your phone to read your Burner card."
-        checksTitle="How it works"
-        checks={
-          <>
-            <CheckRow state={1} title="Scan a QR code with your phone" detail="Any iPhone or Android phone with NFC." />
-            <CheckRow state={2} title="Tap your card to the phone" detail="Hold it flat against the back until it buzzes." />
-          </>
-        }
+        subline="Use an NFC phone to read your Burner card. Your wallet opens on this computer."
+        checks={<PhoneSteps />}
         action={
           <button
-            onClick={() => pairing.start()}
-            disabled={starting}
+            onClick={() => { if (!starting) void pairing.start(); }}
+            aria-disabled={starting}
             className="sw-btn-primary w-full py-3.5 text-sm flex items-center justify-center gap-2"
           >
             {starting ? (

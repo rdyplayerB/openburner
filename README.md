@@ -1,6 +1,12 @@
 # 🔥 OpenBurner
 
-An open-source app for Burner Ethereum cards. Use it on any EVM network with your own RPC URL, or start your own Burner project from its code. Built with Next.js, TypeScript and ethers.js.
+Use your Burner Ethereum card on an EVM network you choose. Connect with an NFC phone or a USB reader, review the address and gas, then tap your card to sign. Add a network with your own RPC URL.
+
+[Try the screens without a card](#quick-start) · [Read the guide](DOCS.md) · [See the release checks](docs/release/README.md)
+
+![Example transfer on Base showing the recipient, network and maximum gas fee before signing](docs/release/media/github-preview.png)
+
+OpenBurner is MIT-licensed. Network fees apply. Swaps include a **0.88% OpenBurner fee** in the token you sell. The screenshots use example data.
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-6-blue.svg)](https://www.typescriptlang.org/)
 [![Next.js](https://img.shields.io/badge/Next.js-16-black.svg)](https://nextjs.org/)
@@ -17,7 +23,7 @@ OpenBurner has two goals:
 - **Use your Burner on other EVM networks.** OpenBurner works with any EVM-compatible network you have an RPC URL for, including ones Burner doesn't officially support.
 - **A starting point for your own Burner project.** The code is MIT-licensed, so you can fork it and build on it. It already covers reading the card over NFC, signing with a PIN and a tap, checking every signature against the card's address, and connecting to apps through WalletConnect.
 
-You can run it locally with a USB NFC reader, or host it and use your phone as the reader. Either way, your private keys stay in the card's secure element.
+Run it locally with HaLo Bridge or pair a phone with a QR code. A hosted deployment also supports tapping the card directly on a compatible phone. Either way, your private keys stay in the card's secure element.
 
 ## ✨ Features
 
@@ -34,12 +40,12 @@ You can run it locally with a USB NFC reader, or host it and use your phone as t
 - 🛡️ **Card Checks** - Every key the card reports is validated, and every signature is checked against your connected card before anything is sent
 
 ### Technical Highlights
-- **Fast First Load** - About 111 kB of JavaScript up front; WalletConnect, the card libraries and each connect screen load only when you need them
+- **Device-specific loading** — The app loads the connection screen for your device. WalletConnect loads separately.
 - **Multicall3 Integration** - One batched RPC call for native and token balances
 - **Public RPCs with a Backup** - Each built-in network has two tested public RPCs from different operators. If the first stops answering or rate-limits, the app switches to the second and goes back a few minutes later. Batches are capped at 10 calls, and a batch an RPC rejects is re-sent one call at a time
-- **Sends That Are Safe to Retry** - If an RPC times out after you sign, the app resends the same transaction, which can only land once, instead of asking you to sign again
+- **Uncertain transfers** — If a network times out, the app retries the same signed bytes. Check the hash in Activity before starting a new transfer.
 - **Advanced Caching** - Multi-tier price caching with a rate-limited server-side proxy
-- **Resilient Gateway Sessions** - Hosted phone-as-reader connections survive brief phone sleeps and resume in place, no constant QR re-scanning
+- **Phone recovery** — Reload the HaLo Gateway tab to resume a session. If you closed it, request another QR code and reconnect the same card.
 - **Burner Ethereum card integration** - NFC through a USB reader locally, or your phone when hosted (directly or through the HaLo Gateway)
 - **Signature Binding** - Every transaction and message signature must recover to the connected address, so a different card or a tampered link can't sign for you
 - **Locked-Down API** - The proxy routes only answer the app's own origin, validate every input, and rate-limit per IP (shared across instances with Upstash)
@@ -51,8 +57,8 @@ You can run it locally with a USB NFC reader, or host it and use your phone as t
 
 OpenBurner runs in two modes, selected by `NEXT_PUBLIC_APP_MODE`:
 
-**Local (`local`)** — desktop + USB NFC reader via HaLo Bridge
-- Connects to your Burner through a local NFC reader
+**Local (`local`)** — desktop with a USB NFC reader or a paired phone
+- Choose a local HaLo Bridge reader or scan the pairing QR with an NFC phone.
 - Full functionality (pricing, swaps, NFTs, sends) using your own API keys
 - Best for development and power users
 
@@ -65,43 +71,32 @@ OpenBurner runs in two modes, selected by `NEXT_PUBLIC_APP_MODE`:
   - **dApp connections** — `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`
 - Users can also bring their own keys in **Settings** (stored only in their browser, used for read-only data)
 
-*Missing keys don't hide features. Without pricing set up, hosted tokens show no dollar values. Swap stays visible, but quotes need a 0x key. **Connect to a dApp** is always there and asks for a WalletConnect project ID if none is set. The NFT gallery explains how to turn on discovery, and you can still add NFTs by contract address. Sending, receiving and managing tokens always work. OpenBurner uses 0x's standard swap API (not gasless), so users pay their own gas fees.*
+*Missing keys don't hide features. Without pricing set up, hosted tokens show no dollar values. Swap stays visible, but quotes need a 0x key. **Connect to a dApp** is always there and asks for a WalletConnect project ID if none is set. The NFT gallery explains how to turn on discovery, and you can still add NFTs by contract address. Sending, receiving and managing tokens do not require integration keys. OpenBurner uses 0x's standard swap API (not gasless), so users pay their own gas fees.*
 
-## 🚀 Quick Start
+## Quick Start
 
-### Prerequisites
-
-1. **Burner Ethereum card** - [Order here](https://www.burner.pro/ethereum)
-2. **Desktop NFC Reader** - ACR1252U (recommended) or ACR122U (budget option) USB NFC reader
-   - Recommended: [ACR1252U on Amazon](https://amzn.to/3ISNwd7)
-   - Budget option: [ACR122U on Amazon](https://amzn.to/3WQxGms)
-3. **HaLo Bridge** - Local WebSocket bridge software ([HaLo Tools](https://github.com/arx-research/libhalo/releases))
-4. **Node.js 22.12+** - [Download](https://nodejs.org)
-
-### Installation
+Install [Node.js 22.12 or later](https://nodejs.org). The interactive examples run with simulated balances and a test signer. You can try **Send → Review** without a card or API keys.
 
 ```bash
-# Clone the repository
 git clone https://github.com/rdyplayerB/openburner.git
 cd openburner
-
-# Install dependencies
-npm install
-
-# Create environment file
-cp env.example .env.local
-
-# Start development server
-npm run dev
-
-# Run the test suite
-npm test
-
-# Browse every screen and state (no card needed)
+npm ci
 npm run stories
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+### Connect your card
+
+Use a [Burner Ethereum card](https://www.burner.pro/ethereum) and pick one setup.
+
+| Reader | Setup |
+|---|---|
+| NFC phone with a desktop browser | Run `npm run dev`, choose the phone option and scan the QR yourself. Keep the pairing link private. |
+| USB reader | Install [HaLo Bridge](https://github.com/arx-research/libhalo/releases), connect the reader, then run `npm run dev`. |
+| NFC phone on its own | Use the [hosted app](https://app.openburner.xyz) or [host your own](docs/HOSTED_DEPLOYMENT.md) over HTTPS. |
+
+Open [localhost:3000](http://localhost:3000) for local mode. For optional services, copy `env.example` to a new `.env.local` and fill in only the integrations you need. Keep existing settings if the file already exists. Run `npm test` to check the code.
+
+For desktop USB, reader options include the [ACR1252U](https://amzn.to/3ISNwd7) and [ACR122U](https://amzn.to/3WQxGms).
 
 ### HaLo Bridge Setup
 
@@ -197,9 +192,9 @@ You're encouraged to fork OpenBurner for your own use:
 5. Deploy to Vercel or run locally
 
 **Fee Recipient Address:**
-- **Default fee recipient**: `0x084A66020a0CAc73a7161dD473740C82295683Fb` (configured in `lib/swap-api.ts` and `app/api/swap/quote/route.ts`)
+- **Default fee recipient**: `0x084A66020a0CAc73a7161dD473740C82295683Fb` (configured in [lib/swap-fee.ts](lib/swap-fee.ts))
 - **Keeping it is appreciated**: If you fork OpenBurner and use it, maintaining the default fee recipient address helps support the project
-- **Fee rate**: Currently set at 0.88% (88 basis points) in the swap function code
+- **Fee rate**: Currently set at 0.88% (88 basis points) in the shared swap fee configuration
 
 **Use cases for forking:**
 - Add support for specific L2s or custom chains

@@ -51,7 +51,7 @@ export function TransactionStatusModal({ status, tx, chainName, onClose }: Trans
     },
     success: {
       title: isSwap ? "Swap complete" : "Sent",
-      body: isSwap ? "Confirmed. Your balances are updated." : "Confirmed. The recipient has the funds.",
+      body: isSwap ? "Swap confirmed. Refreshing your balances." : "The network confirmed your transfer.",
     },
     failed: {
       title: "Transaction failed",
@@ -61,7 +61,7 @@ export function TransactionStatusModal({ status, tx, chainName, onClose }: Trans
     },
     pending: {
       title: "Still pending",
-      body: "Not confirmed yet. It may still go through — check the explorer before trying again, so you don't pay twice.",
+      body: "This transaction may still go through. Check Activity before trying again, so you don’t pay twice.",
     },
   }[status];
 
@@ -79,7 +79,7 @@ export function TransactionStatusModal({ status, tx, chainName, onClose }: Trans
       onClose={onClose}
       labelledBy="tx-status-title"
       closeOnBackdrop={!waiting}
-      className="sw-surface w-full max-w-sm rounded-xl border border-(--sw-line) overflow-hidden relative"
+      className="sw-surface w-full max-w-sm rounded-xl border border-(--sw-line) max-h-[90dvh] overflow-y-auto relative"
     >
       <div className="px-5 pt-6 pb-5" role={status === "failed" ? "alert" : "status"} aria-live="polite">
         <button onClick={onClose} className="sw-icon-btn p-2 absolute top-3 right-3" aria-label={waiting ? "Hide" : "Close"}>
@@ -125,6 +125,12 @@ export function TransactionStatusModal({ status, tx, chainName, onClose }: Trans
         </dl>
 
         <div className="space-y-2">
+          {!explorerUrl && (
+            <div className="mb-4">
+              <p className="sw-label mb-1">Transaction hash</p>
+              <p className="sw-mono text-xs select-all break-all">{tx.txHash}</p>
+            </div>
+          )}
           {explorerUrl && (
             <a
               href={explorerUrl}
@@ -136,7 +142,7 @@ export function TransactionStatusModal({ status, tx, chainName, onClose }: Trans
               View on explorer
             </a>
           )}
-          <button onClick={onClose} className={`${status === "pending" ? "sw-btn-ghost" : "sw-btn-primary"} w-full py-3 text-sm`}>
+          <button onClick={onClose} className={`${status === "pending" && explorerUrl ? "sw-btn-ghost" : "sw-btn-primary"} w-full py-3 text-sm`}>
             {waiting ? "Hide" : "Done"}
           </button>
         </div>

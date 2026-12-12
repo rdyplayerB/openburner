@@ -38,19 +38,19 @@ export function PinInput({
     if (isVisible) {
       // Focus first input when modal opens
       inputRefs.current[0]?.focus();
-      // Reset digits
-      setDigits(["", "", "", "", "", ""]);
       setCardPhase("idle");
     }
+    setDigits(["", "", "", "", "", ""]);
   }, [isVisible]);
 
   // After a failed attempt the boxes come back: clear them for the retry.
   useEffect(() => {
-    if (error && !isLoading) {
+    if (isVisible && error && !isLoading) {
       setDigits(["", "", "", "", "", ""]);
-      setTimeout(() => inputRefs.current[0]?.focus(), 0);
+      const timer = setTimeout(() => inputRefs.current[0]?.focus(), 0);
+      return () => clearTimeout(timer);
     }
-  }, [error, isLoading]);
+  }, [isVisible, error, isLoading]);
 
   const handleChange = (index: number, value: string) => {
     // Only allow digits
@@ -68,7 +68,8 @@ export function PinInput({
 
   const handleKeyDown = (index: number, e: React.KeyboardEvent) => {
     if (e.key === "Backspace" && !digits[index] && index > 0) {
-      // Focus previous input on backspace if current is empty
+      e.preventDefault();
+      handleChange(index - 1, "");
       inputRefs.current[index - 1]?.focus();
     } else if (e.key === "Enter") {
       handleSubmit();
@@ -77,24 +78,18 @@ export function PinInput({
 
   const handlePaste = (e: React.ClipboardEvent) => {
     e.preventDefault();
-    const pastedData = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
-    const newDigits = [...digits];
-    
-    for (let i = 0; i < pastedData.length; i++) {
-      newDigits[i] = pastedData[i];
-    }
-    
-    setDigits(newDigits);
-    
-    // Focus the next empty input or last input
-    const nextIndex = Math.min(pastedData.length, 5);
-    inputRefs.current[nextIndex]?.focus();
+    const value = e.clipboardData.getData("text").trim();
+    // Never combine a short paste with digits left from a previous attempt.
+    if (!/^\d{1,6}$/.test(value)) return;
+    setDigits(Array.from({ length: 6 }, (_, i) => value[i] ?? ""));
+    inputRefs.current[Math.min(value.length, 5)]?.focus();
   };
 
   const handleSubmit = () => {
     if (isLoading) return; // double-submit guard
     const pin = digits.join("");
     if (pin.length === 6) {
+      setDigits(["", "", "", "", "", ""]);
       onSubmit(pin);
     }
   };
@@ -156,8 +151,9 @@ export function PinInput({
                 value={digit}
                 onChange={(e) => handleChange(index, e.target.value)}
                 onKeyDown={(e) => handleKeyDown(index, e)}
-                onPaste={index === 0 ? handlePaste : undefined}
-                className={`w-11 h-14 text-center text-2xl font-bold sw-mono bg-(--sw-fill) text-(--sw-ink) rounded-xl border-2 focus:outline-hidden transition-colors ${
+                onPaste={handlePaste}
+                onFocus={(e) => e.currentTarget.select()}
+                className={`min-w-0 flex-1 max-w-11 h-14 text-center text-2xl font-bold sw-mono bg-(--sw-fill) text-(--sw-ink) rounded-xl border-2 focus:outline-hidden transition-colors ${
                   digit ? "border-(--sw-ink)" : "border-transparent"
                 } focus:border-(--sw-accent)`}
               />

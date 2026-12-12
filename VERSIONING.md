@@ -39,13 +39,9 @@ OpenBurner follows [Semantic Versioning (SemVer)](https://semver.org/) for all r
 - `feature/*`: Individual feature development
 - `hotfix/*`: Critical bug fixes for production
 
-## Current Stable Version: v1.5.1
+## Current Stable Version: v1.6.0
 
-Design refresh (see `CHANGELOG.md`):
-- Card PIN and tap in one signing sheet, with Activity, token details and readable dApp requests
-- Works on any EVM network with your own RPC; every preset network has a tested backup RPC
-- Redrawn logo, new dashboard, Send and Swap, and bottom sheets on phones
-- Current versions of Next.js, React, Tailwind CSS and libhalo; needs Node.js 22.12 or later to run yourself
+See [the changelog](CHANGELOG.md) for phone reconnection, transfer tracking and swap review improvements.
 
 ## Future Development
 

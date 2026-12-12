@@ -7,7 +7,7 @@ import { QRDisplay } from "./qr-display";
 import { ModeToggle } from "./mode-toggle";
 import { ErrorModal } from "./error-modal";
 import { useGatewayPairing } from "@/hooks/use-gateway-pairing";
-import { ConnectLayout, CheckRow } from "@/components/connect/connect-layout";
+import { ConnectLayout, CheckRow, PhoneSteps } from "@/components/connect/connect-layout";
 
 const BRIDGE_WS_URL = "ws://127.0.0.1:32868/ws";
 const BRIDGE_DOWNLOAD_URL = "https://github.com/arx-research/libhalo/releases";
@@ -27,116 +27,80 @@ export function WalletConnect() {
   });
   const showQR = pairing.stage !== "idle";
 
-  // Use ref to track connecting state for interval callback
-  const isConnectingRef = useRef(false);
+  const cardRead = useRef<AbortController | null>(null);
   // Bumped on cancel so a card read that finishes later is ignored.
   const attemptRef = useRef(0);
 
-  // Clear errors when connection mode changes
+  useEffect(() => () => {
+    attemptRef.current++;
+    cardRead.current?.abort();
+  }, []);
+
+  // A readiness probe must never outlive its tab or compete with a real read.
   useEffect(() => {
-    setError(null);
-    setErrorMode(null);
-  }, [connectionMode]);
-
-  useEffect(() => {
-    // Only check bridge status in bridge mode
-    if (connectionMode === 'bridge') {
-      checkBridgeAndReader();
-      // Only check status when NOT connecting to avoid WebSocket conflicts
-      const interval = setInterval(() => {
-        if (!isConnectingRef.current) {
-          checkBridgeAndReader();
-        }
-      }, 3000);
-      return () => clearInterval(interval);
-    }
-  }, [connectionMode]);
-
-  async function checkBridgeAndReader() {
-    let ws: WebSocket | null = null;
-    let resolved = false;
-    let bridgeOk = false;
-
-    try {
-      ws = new WebSocket(BRIDGE_WS_URL);
-
-      const timeout = setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          setBridgeConnected(bridgeOk);
-          setReaderConnected(false);
-          if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.close();
-          }
-        }
-      }, 2000);
-
-      ws.onopen = () => {
-        bridgeOk = true;
-        setBridgeConnected(true);
-        // Don't resolve yet - wait for handle_added event or timeout
-      };
-
-      ws.onmessage = (event: MessageEvent) => {
-        let msg: any;
-        try {
-          msg = JSON.parse(event.data);
-        } catch {
-          return;
-        }
-        if (msg.event === "handle_added" || msg.event === "handle_present") {
-          if (!resolved) {
-            resolved = true;
-            clearTimeout(timeout);
-            setReaderConnected(true);
-            ws?.close();
-          }
-        }
-      };
-
-      ws.onerror = () => {
-        if (!resolved) {
-          resolved = true;
-          clearTimeout(timeout);
-          setBridgeConnected(false);
-          setReaderConnected(false);
-        }
-      };
-    } catch {
-      if (!resolved) {
-        resolved = true;
+    if (connectionMode !== "bridge" || isConnecting) return;
+    let stopProbe: (() => void) | undefined;
+    function probe() {
+      stopProbe?.();
+      if (document.hidden) return;
+      try {
+        const ws = new WebSocket(BRIDGE_WS_URL);
+        let running = false;
+        const finish = (detected: boolean) => {
+          stopProbe?.();
+          setBridgeConnected(running);
+          setReaderConnected(detected);
+        };
+        const timer = setTimeout(() => finish(false), 2000);
+        stopProbe = () => {
+          clearTimeout(timer);
+          ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+          ws.close();
+          stopProbe = undefined;
+        };
+        ws.onopen = () => {
+          running = true;
+          setBridgeConnected(true);
+        };
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.event === "handle_added" || msg.event === "handle_present") finish(true);
+          } catch { /* ignore malformed bridge messages */ }
+        };
+        ws.onerror = ws.onclose = () => finish(false);
+      } catch {
         setBridgeConnected(false);
         setReaderConnected(false);
       }
     }
-  }
+    probe();
+    const interval = setInterval(probe, 3000);
+    document.addEventListener("visibilitychange", probe);
+    return () => {
+      document.removeEventListener("visibilitychange", probe);
+      clearInterval(interval);
+      stopProbe?.();
+    };
+  }, [connectionMode, isConnecting]);
 
   function handleCancel() {
     attemptRef.current++;
+    cardRead.current?.abort();
+    cardRead.current = null;
     setIsConnecting(false);
-    isConnectingRef.current = false;
     setError(null);
     setErrorMode(null);
   }
 
   function handleTryAgain() {
-    if (!errorMode) return;
-    const mode = errorMode;
-    setError(null);
-    setErrorMode(null);
-    setConnectionMode(mode);
-    // Retry after the mode switch has rendered
-    setTimeout(() => {
-      handleConnect(mode);
-    }, 150);
+    if (errorMode) void handleConnect(errorMode);
   }
 
   function handleModeChange() {
-    attemptRef.current++;
-    setError(null);
-    setErrorMode(null);
-    setIsConnecting(false);
-    isConnectingRef.current = false;
+    handleCancel();
+    setBridgeConnected(null);
+    setReaderConnected(null);
   }
 
   async function handleConnect(mode = connectionMode) {
@@ -149,10 +113,12 @@ export function WalletConnect() {
 
     const attempt = ++attemptRef.current;
     setIsConnecting(true);
-    isConnectingRef.current = true;
+    const controller = new AbortController();
+    cardRead.current = controller;
     try {
       const { getBurnerAddress } = await import("@/lib/burner");
-      const { address, publicKey, keySlot } = await getBurnerAddress();
+      if (controller.signal.aborted) return;
+      const { address, publicKey, keySlot } = await getBurnerAddress(controller.signal);
       if (attempt !== attemptRef.current) return; // cancelled meanwhile
       setWallet(address, publicKey, keySlot);
     } catch (err: any) {
@@ -164,7 +130,7 @@ export function WalletConnect() {
     } finally {
       if (attempt === attemptRef.current) {
         setIsConnecting(false);
-        isConnectingRef.current = false;
+        cardRead.current = null;
       }
     }
   }
@@ -175,8 +141,9 @@ export function WalletConnect() {
   const action = (
     <>
       <button
-        onClick={() => handleConnect()}
-        disabled={busy}
+        onClick={() => { if (!busy) void handleConnect(); }}
+        disabled={isConnecting}
+        aria-disabled={busy}
         className="sw-btn-primary w-full py-3.5 text-sm flex items-center justify-center gap-2"
       >
         {busy ? (
@@ -242,25 +209,21 @@ export function WalletConnect() {
             ? "Checking…"
             : readerConnected
               ? "Card detected"
-              : "Place your Burner card on the reader"
+              : bridgeConnected ? "Place your Burner card on the reader" : "Start HaLo Bridge to check for a card"
         }
       />
     </>
   ) : (
-    <>
-      <CheckRow state={1} title="Scan a QR code with your phone" detail="Any iPhone or Android phone with NFC." />
-      <CheckRow state={2} title="Tap your card to the phone" detail="Hold it flat against the back until it buzzes." />
-    </>
+    <PhoneSteps />
   );
 
   return (
     <>
       <ConnectLayout
         controls={<ModeToggle onModeChange={handleModeChange} />}
-        subline={isBridge ? "Connect your Burner card with a USB NFC reader." : "Use your phone to read your Burner card."}
+        subline={isBridge ? "Read your Burner card with a USB NFC reader." : "Use an NFC phone to read your Burner card. Your wallet opens on this computer."}
         action={action}
         checks={checks}
-        checksTitle={isBridge ? "Before you connect" : "How it works"}
       />
 
       {/* QR Code Display (gateway pairing with live progress) */}
@@ -285,6 +248,10 @@ export function WalletConnect() {
           setErrorMode(null);
         }}
         onTryAgain={handleTryAgain}
+        onUsePhone={() => {
+          handleModeChange();
+          setConnectionMode("gateway");
+        }}
       />
     </>
   );

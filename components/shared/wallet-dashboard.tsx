@@ -7,7 +7,7 @@ import { useWalletStore } from "@/store/wallet-store";
 import { useSwapStore } from "@/store/swap-store";
 import { useThemeStore } from "@/store/theme-store";
 import { useWalletConnectStore } from "@/store/walletconnect-store";
-import { useActivityStore, recordActivity, settleActivity } from "@/store/activity-store";
+import { useActivityStore, recordActivity, settleActivity, isUnresolved, receiptStatus } from "@/store/activity-store";
 import { showToast } from "@/store/toast-store";
 import { TokenList, type Token, type TokenListStatus } from "../token-list";
 import { TransactionStatusModal, type TransactionStatus, type TransactionSummary } from "../transaction-completion-modal";
@@ -15,10 +15,11 @@ import { AccountPanel } from "../dashboard/account-panel";
 import { NetworkMenu } from "../dashboard/network-menu";
 import { ActivityList } from "../dashboard/activity-list";
 import { ReceiveSheet } from "../dashboard/receive-sheet";
-import { LogOut, ExternalLink, Menu, Moon, Sun, Globe, ScanLine, Settings, WifiOff } from "lucide-react";
+import { LogOut, ExternalLink, Menu, Moon, Sun, Globe, ScanLine, Settings } from "lucide-react";
 import type { UserKeyName } from "@/lib/user-keys";
 import { getAppConfig } from "@/lib/config/environment";
-import type { GatewayConnState } from "@/lib/burner-gateway";
+import { GatewayStatus } from "../dashboard/gateway-status";
+import { useEnvironment } from "@/hooks/use-environment";
 import {
   getExplorerAddressUrl,
   getNativeName,
@@ -70,23 +71,8 @@ export function WalletDashboard() {
     useWalletStore.getState().initialize();
   }, []);
 
-  // Track the HaLo gateway link so we can prompt a phone reload if it drops
-  // mid-session. Only relevant (and only loaded) in gateway mode.
-  const [gatewayState, setGatewayState] = useState<GatewayConnState>("connected");
-  useEffect(() => {
-    if (connectionMode !== "gateway") return;
-    let unsub: (() => void) | undefined;
-    let cancelled = false;
-    import("@/lib/burner-gateway").then((m) => {
-      if (cancelled) return;
-      setGatewayState(m.getGatewayConnectionState());
-      unsub = m.onGatewayStateChange(setGatewayState);
-    });
-    return () => {
-      cancelled = true;
-      unsub?.();
-    };
-  }, [connectionMode]);
+  const { isHosted, isClient, isMobile } = useEnvironment();
+  const usesGateway = isClient && (isHosted ? !isMobile : connectionMode === "gateway");
 
   const [sendToken, setSendToken] = useState<Token | null>(null);
   const [swapToken, setSwapToken] = useState<Token | null>(null);
@@ -150,7 +136,7 @@ export function WalletDashboard() {
 
   const otherTokenCount = availableTokens.filter((t) => t.address !== "native" && parseFloat(t.balance) > 0).length;
   const pendingCount = useMemo(
-    () => activity.filter((i) => i.owner === address?.toLowerCase() && i.status === "pending").length,
+    () => activity.filter((i) => i.owner === address?.toLowerCase() && isUnresolved(i)).length,
     [activity, address]
   );
 
@@ -177,29 +163,34 @@ export function WalletDashboard() {
         const provider = getProvider(tx.chainId, rpcUrl);
         // Resolves with the receipt once mined; throws TIMEOUT after 2 minutes.
         const receipt = await provider.waitForTransaction(tx.txHash, 1, 120_000);
-        if (receipt) status = receipt.status === 1 ? "success" : "failed";
+        status = receiptStatus(tx.txHash, receipt) ?? "pending";
       } catch (err: any) {
         log.debug("[tx] confirmation wait ended without receipt:", err?.code || err?.message);
         status = "pending";
       }
 
+      if (useWalletStore.getState().address !== address) return;
       if (status !== "pending") settleActivity(tx.txHash, { status });
       if (status === "success" && typeof navigator !== "undefined") navigator.vibrate?.(40);
       // Balances changed (or at least gas was spent) — reload tokens + native.
       refreshTokens();
-      if (activeTxRef.current !== tx.txHash) return;
+      if (activeTxRef.current !== tx.txHash) {
+        // A dismissed tracker must not cover a new form or interrupt a PIN prompt.
+        const action = tx.kind === "swap" ? "Swap" : "Transfer";
+        if (status === "success") showToast(action + " confirmed");
+        else if (status === "failed") showToast(action + " failed. Check Activity.", "error");
+        else showToast("Still pending. Check Activity before trying again.", "info");
+        return;
+      }
       setTxStatus(status);
-      setShowTxModal(true);
     },
-    [rpcUrl, refreshTokens]
+    [address, rpcUrl, refreshTokens]
   );
 
   function closeTxModal() {
     setShowTxModal(false);
-    if (txStatus !== "waiting") {
-      activeTxRef.current = null;
-      setActiveTx(null);
-    }
+    activeTxRef.current = null;
+    setActiveTx(null);
   }
 
   // ─── Actions ──────────────────────────────────────────────────────────
@@ -352,6 +343,9 @@ export function WalletDashboard() {
                     <button
                       role="menuitem"
                       onClick={() => {
+                        if (usesGateway) {
+                          void import("@/lib/burner-gateway").then((gw) => gw.cleanupGateway()).catch(() => {});
+                        }
                         disconnect();
                         setShowMenu(false);
                       }}
@@ -369,16 +363,7 @@ export function WalletDashboard() {
       </header>
 
       <div className="max-w-6xl mx-auto px-4 lg:px-8 pt-4 lg:pt-8">
-        {/* Gateway link dropped — guide the user to reload their phone (same session) */}
-        {gatewayState === "executor-away" && (
-          <div role="alert" className="sw-callout sw-callout-warn mb-4 flex items-start gap-3">
-            <WifiOff className="w-4 h-4 mt-0.5 shrink-0 text-(--sw-warn)" aria-hidden="true" />
-            <p>
-              <span className="font-semibold">Your phone disconnected.</span> It probably went to sleep. Reload the HaLo
-              Gateway page on your phone — it rejoins this session without a new scan, and any pending signature resumes.
-            </p>
-          </div>
-        )}
+        {usesGateway && address && <GatewayStatus key={address} address={address} />}
 
         <div className="grid gap-4 lg:gap-8 lg:grid-cols-[minmax(0,400px)_minmax(0,1fr)] items-start">
           <div className="lg:sticky lg:top-24">

@@ -654,7 +654,6 @@ function TokenListImpl({
                 <button
                   onClick={() => setOpenToken(token)}
                   className="w-full flex items-center gap-3 px-2 py-2.5 rounded-xl text-left transition-colors hover:bg-(--sw-fill) focus-visible:bg-(--sw-fill)"
-                  aria-label={`${token.name}: ${balanceText} ${token.symbol}${usd !== null ? `, ${formatUsd(usd)}` : ""}`}
                 >
                   <TokenIcon symbol={token.symbol} url={tokenImages[token.symbol.toUpperCase()]} size="md" />
                   <span className="flex-1 min-w-0">
@@ -668,7 +667,7 @@ function TokenListImpl({
                       {usd !== null || !pricingEnabled ? token.symbol : `${token.symbol} · price unavailable`}
                     </span>
                   </span>
-                  <span className="text-right shrink-0">
+                  <span className="text-right shrink-0 max-w-[55%] wrap-anywhere">
                     {usd !== null ? (
                       <>
                         <span className="block text-[15px] font-semibold text-(--sw-ink) sw-num">{formatUsd(usd)}</span>

@@ -242,10 +242,10 @@ OpenBurner supports token swaps on both local and hosted versions using the [0x 
 **Note**: OpenBurner uses 0x's **standard swap API**, not their gasless API. Users must have native tokens (ETH, BNB, POL, etc.) to pay for gas fees when executing swaps.
 
 **Swap Fees:**
-- **0.88% platform fee** on all swaps (matches popular wallets like MetaMask and Phantom)
-- **Transparent pricing**: Fee amount displayed before confirming swap
+- **0.88% platform fee** on swaps. Your network charges gas separately.
+- The quote shows the minimum received, the OpenBurner fee and the network estimate when available. If 0x omits the exact platform fee, the app labels the requested rate.
 - **Fees collected in sell token**: Paid in the token you're swapping from
-- **Hosted version**: Set at 0.88% (88 basis points) in the swap function code
+- **Hosted version**: Set at 0.88% (88 basis points) in the shared swap fee configuration
 - **Supports development**: Fees help maintain and improve OpenBurner
 
 **Networks:**
@@ -528,9 +528,9 @@ You're encouraged to fork OpenBurner for your own use:
 5. Deploy to Vercel or run locally
 
 **Fee Recipient Address:**
-- **Default fee recipient**: `0x084A66020a0CAc73a7161dD473740C82295683Fb` (configured in `lib/swap-api.ts` and `app/api/swap/quote/route.ts`)
+- **Default fee recipient**: `0x084A66020a0CAc73a7161dD473740C82295683Fb` (configured in [lib/swap-fee.ts](lib/swap-fee.ts))
 - **Keeping it is appreciated**: If you fork OpenBurner and use it, maintaining the default fee recipient address helps support the project
-- **Fee rate**: Currently set at 0.88% (88 basis points) in the swap function code
+- **Fee rate**: Currently set at 0.88% (88 basis points) in the shared swap fee configuration
 
 **Use cases for forking:**
 - Add support for specific L2s or custom chains
@@ -564,7 +564,7 @@ If you find OpenBurner useful, there are a few ways you can help:
 - Fork the project and experiment with your own ideas
 
 **Why the swap fee?**
-The 0.88% platform fee is competitive with popular wallets (MetaMask, Phantom) and helps maintain OpenBurner's development, server costs, and continuous improvements. Since OpenBurner is open source, this fee is how the project funds itself.
+The 0.88% swap fee helps pay for development and hosting. Network fees are separate.
 
 ## Links
 

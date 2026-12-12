@@ -7,19 +7,20 @@
  * address readable while still drawing the eye to the parts people compare.
  */
 export function AddressText({ address, className = "" }: { address: string; className?: string }) {
-  const body = address.replace(/^0x/i, "");
-  const groups = body.match(/.{1,4}/g) ?? [body];
+  const prefix = address.match(/^0x/i)?.[0] ?? "";
+  const body = address.slice(prefix.length);
+  const groups = body.match(/.{1,4}/gs) ?? [body];
   const last = groups.length - 1;
 
   return (
     // Groups are inline blocks with a gap (not spaces), so lines wrap between
     // groups and a manual copy still yields the exact address.
-    <span className={`sw-mono leading-relaxed ${className}`}>
+    <span dir="ltr" translate="no" className={`sw-mono leading-relaxed select-all ${className}`}>
       {groups.map((g, i) => {
         const strong = i === 0 || i === last;
         return (
           <span key={i} className={`inline-block whitespace-nowrap ${i < last ? "mr-[0.35em]" : ""}`}>
-            {i === 0 && <span className="text-(--sw-muted)">0x</span>}
+            {i === 0 && prefix && <span className="text-(--sw-ink-soft)">{prefix}</span>}
             <span className={strong ? "text-(--sw-ink) font-semibold" : "text-(--sw-ink-soft)"}>{g}</span>
           </span>
         );

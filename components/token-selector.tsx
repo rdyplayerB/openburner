@@ -5,7 +5,7 @@ import { X, Search, Plus, Check } from "lucide-react";
 import { Modal } from "./common/modal";
 import { TokenIcon } from "./common/token-icon";
 import { getAppConfig } from "@/lib/config/environment";
-import { formatTokenBalance } from "@/lib/format-utils";
+import { formatTokenBalance, formatUsd } from "@/lib/format-utils";
 
 interface Token {
   address: string;
@@ -30,10 +30,6 @@ interface TokenSelectorProps {
 
 const STABLES = new Set(["USDC", "USDT", "DAI", "USDC.E", "USDBC"]);
 
-function usd(value: number): string {
-  return value.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
-}
-
 export function TokenSelector({
   tokens,
   onSelectToken,
@@ -46,6 +42,8 @@ export function TokenSelector({
 }: TokenSelectorProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const { pricingEnabled } = getAppConfig();
+  const listRef = useRef<HTMLDivElement>(null);
+  const [focusedAddress, setFocusedAddress] = useState<string>();
   const searchRef = useRef<HTMLInputElement>(null);
   // Focus search only with a mouse/trackpad; on phones the keyboard would cover the list.
   const finePointer = typeof window !== "undefined" && window.matchMedia?.("(pointer: fine)").matches;
@@ -74,6 +72,22 @@ export function TokenSelector({
       });
   }, [tokens, searchQuery, tokenPrices]);
 
+  // One Tab stop for the list. Moving focus never chooses a token.
+  const tabStop = [focusedAddress, selectedAddress].find(
+    (address) => address && filteredTokens.some((token) => token.address.toLowerCase() === address.toLowerCase())
+  ) ?? filteredTokens[0]?.address;
+
+  function moveFocus(key: string) {
+    const list = listRef.current;
+    if (!list) return;
+    const options = Array.from(list.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    const index = options.findIndex((option) => option === list.ownerDocument.activeElement);
+    const last = options.length - 1;
+    const next = key === "Home" ? 0 : key === "End" ? last
+      : key === "ArrowUp" ? Math.max(index - 1, 0) : Math.min(index + 1, last);
+    options[next]?.focus();
+  }
+
   return (
     <Modal
       onClose={onClose}
@@ -98,6 +112,12 @@ export function TokenSelector({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" && filteredTokens.length) {
+                e.preventDefault();
+                moveFocus("Home");
+              }
+            }}
             placeholder="Search name, symbol or address"
             aria-label="Search tokens"
             autoComplete="off"
@@ -112,7 +132,18 @@ export function TokenSelector({
         </div>
       </div>
 
-      <div className="overflow-y-auto overscroll-contain flex-1 min-h-0 px-2 pb-2" role="listbox" aria-label="Tokens">
+      <div
+        ref={listRef}
+        className="overflow-y-auto overscroll-contain flex-1 min-h-0 px-2 pb-2"
+        role={filteredTokens.length ? "listbox" : "status"}
+        aria-label={filteredTokens.length ? "Tokens" : undefined}
+        onKeyDown={(e) => {
+          if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+            e.preventDefault();
+            moveFocus(e.key);
+          }
+        }}
+      >
         {tokens.length === 0 ? (
           <div className="text-center py-12 px-6">
             <p className="text-sm font-semibold text-(--sw-ink)">No tokens yet</p>
@@ -136,6 +167,8 @@ export function TokenSelector({
                 key={token.address}
                 role="option"
                 aria-selected={selected}
+                tabIndex={token.address.toLowerCase() === tabStop?.toLowerCase() ? 0 : -1}
+                onFocus={() => setFocusedAddress(token.address)}
                 onClick={() => {
                   onSelectToken(token);
                   onClose();
@@ -153,12 +186,12 @@ export function TokenSelector({
                   <span className="block text-xs text-(--sw-muted) truncate">{token.name}</span>
                 </span>
                 {amount > 0 && (
-                  <span className="text-right shrink-0">
+                  <span className="text-right shrink-0 max-w-[48%] wrap-anywhere">
                     <span className="block text-sm font-semibold text-(--sw-ink) sw-num">
                       {formatTokenBalance(token.balance, STABLES.has(token.symbol.toUpperCase()))}
                     </span>
                     {pricingEnabled && price !== undefined && (
-                      <span className="block text-xs text-(--sw-muted) sw-num">{usd(amount * price)}</span>
+                      <span className="block text-xs text-(--sw-muted) sw-num">{formatUsd(amount * price)}</span>
                     )}
                   </span>
                 )}

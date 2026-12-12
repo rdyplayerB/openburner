@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useId, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { usePortalRoot } from "./portal-root";
 
@@ -33,7 +33,7 @@ function unlockScroll(doc: Document) {
 }
 
 const FOCUSABLE =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], button:enabled, textarea:enabled, input:enabled:not([type="hidden"]), select:enabled, [tabindex]:not([tabindex="-1"])';
 
 export interface ModalProps {
   onClose: () => void;
@@ -62,7 +62,7 @@ function useKeyboardInset(active: boolean): number {
     if (!active || !vv) return;
     // Phones only: on desktop a pinch-zoom also shrinks the visual viewport.
     const update = () =>
-      setInset(window.innerWidth < 640 ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0);
+      setInset((window.innerWidth < 640 || window.matchMedia("(pointer: coarse)").matches) && vv.scale === 1 ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0);
     update();
     vv.addEventListener("resize", update);
     vv.addEventListener("scroll", update);
@@ -79,7 +79,7 @@ export function Modal({
   children,
   ariaLabel,
   labelledBy,
-  className = "sw-surface w-full max-w-sm rounded-xl border border-(--sw-line) overflow-hidden",
+  className = "sw-surface w-full max-w-sm rounded-xl border border-(--sw-line) max-h-full overflow-y-auto",
   closeOnBackdrop = true,
   closeOnEscape = true,
   initialFocusRef,
@@ -87,8 +87,12 @@ export function Modal({
 }: ModalProps) {
   const id = useId();
   const panelRef = useRef<HTMLDivElement>(null);
+  const escapeEnabled = useRef(closeOnEscape);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  useLayoutEffect(() => {
+    escapeEnabled.current = closeOnEscape;
+    onCloseRef.current = onClose;
+  }, [closeOnEscape, onClose]);
   const [mounted, setMounted] = useState(false);
   const portalRoot = usePortalRoot();
   const sheet = align === "center";
@@ -120,14 +124,14 @@ export function Modal({
 
     function onKeyDown(e: KeyboardEvent) {
       if (stack[stack.length - 1] !== id) return;
-      if (e.key === "Escape" && closeOnEscape) {
+      if (e.key === "Escape" && escapeEnabled.current) {
         e.stopPropagation();
         onCloseRef.current();
         return;
       }
       if (e.key === "Tab" && panelRef.current) {
         const nodes = Array.from(panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-          (el) => el.offsetParent !== null || el === doc.activeElement
+          (el) => el.tabIndex >= 0 && (el.offsetParent !== null || el === doc.activeElement)
         );
         if (nodes.length === 0) {
           e.preventDefault();
@@ -137,12 +141,12 @@ export function Modal({
         const first = nodes[0];
         const last = nodes[nodes.length - 1];
         const active = doc.activeElement;
-        if (active === panelRef.current) {
+        if (active === panelRef.current || !panelRef.current.contains(active)) {
           e.preventDefault();
           (e.shiftKey ? last : first).focus();
           return;
         }
-        if (e.shiftKey && (active === first || !panelRef.current.contains(active))) {
+        if (e.shiftKey && active === first) {
           e.preventDefault();
           last.focus();
         } else if (!e.shiftKey && (active === last || !panelRef.current.contains(active))) {
@@ -166,6 +170,15 @@ export function Modal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mounted, id]);
 
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!keyboardInset || !panel || stack.at(-1) !== id) return;
+    const focused = panel.ownerDocument.activeElement;
+    if (focused && focused !== panel && panel.contains(focused)) {
+      focused.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [id, keyboardInset]);
+
   if (!mounted || !portalRoot) return null;
 
   return createPortal(
@@ -180,6 +193,7 @@ export function Modal({
     >
       <div
         ref={panelRef}
+        style={keyboardInset ? { maxHeight: "100%" } : undefined}
         role="dialog"
         aria-modal="true"
         aria-label={labelledBy ? undefined : ariaLabel}

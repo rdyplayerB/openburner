@@ -1,6 +1,6 @@
 {
   "name": "openburner",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "private": true,
   "scripts": {
     "dev": "NEXT_PUBLIC_APP_MODE=local next dev",
@@ -48,6 +48,12 @@
   "overrides": {
     "next": {
       "postcss": "8.5.33"
+    },
+    "ethers": {
+      "ws": "8.23.0"
+    },
+    "@walletconnect/jsonrpc-ws-connection": {
+      "ws": "7.5.14"
     }
   }
 }

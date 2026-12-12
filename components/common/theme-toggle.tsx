@@ -1,24 +1,17 @@
 "use client";
 
-import { useEffect } from "react";
 import { Moon, Sun } from "lucide-react";
 import { useThemeStore } from "@/store/theme-store";
 
 export function ThemeToggle() {
-  const { isDarkMode, toggleTheme, setTheme } = useThemeStore();
-
-  // Initialize theme on mount
-  useEffect(() => {
-    // Apply theme from store on mount
-    setTheme(isDarkMode);
-  }, []);
+  const { isDarkMode, toggleTheme } = useThemeStore();
 
   return (
     <button
       onClick={toggleTheme}
-      className="p-2 rounded-lg sw-surface border border-(--sw-line) text-(--sw-muted) hover:text-(--sw-ink) transition-all duration-150 active:scale-95"
+      className="sw-icon-btn w-11 h-11 -mr-2"
       title={isDarkMode ? "Switch to light mode" : "Switch to dark mode"}
-      aria-label="Toggle theme"
+      aria-label={isDarkMode ? "Switch to light mode" : "Switch to dark mode"}
     >
       {isDarkMode ? (
         <Sun className="w-4 h-4" strokeWidth={2.5} />

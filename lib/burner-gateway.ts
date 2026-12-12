@@ -13,13 +13,14 @@ export interface GatewayPairInfo {
 
 // Global gateway instance for persistence
 let globalGateway: HaloGateway | null = null;
+let closeSocket: (() => void) | null = null;
 
 /**
  * Get the global gateway instance
  */
 export function getGlobalGateway(): HaloGateway {
   if (!globalGateway) {
-    throw new Error("Gateway not initialized. Please connect to wallet first.");
+    throw new Error("GATEWAY_SESSION_CLOSED");
   }
   return globalGateway;
 }
@@ -47,7 +48,9 @@ let resilience: SessionResilience | null = null;
 function installSessionResilience(gateway: HaloGateway): SessionResilience {
   // libhalo marks ws/closeTimeout as TS-private; they're plain props at runtime.
   const g = gateway as any;
-  let state: GatewayConnState = "closed";
+  // Waiting for the first scan is different from a dead socket. In particular,
+  // a close before the first scan must wake up anyone waiting for the phone.
+  let state: GatewayConnState = "executor-away";
   const listeners = new Set<(s: GatewayConnState) => void>();
 
   const setState = (s: GatewayConnState) => {
@@ -148,7 +151,9 @@ async function execHaloCmdResilient(
   gate: HaloGateway,
   command: Record<string, unknown>
 ): Promise<any> {
-  if (resilience) await resilience.waitForExecutor(EXECUTOR_WAIT_MS);
+  if (gate !== globalGateway || !resilience) throw new Error("GATEWAY_SESSION_CLOSED");
+  await resilience.waitForExecutor(EXECUTOR_WAIT_MS);
+  if (gate !== globalGateway) throw new Error("GATEWAY_SESSION_CLOSED");
 
   const g = gate as any;
   let awayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -185,7 +190,7 @@ async function execHaloCmdResilient(
     const transient =
       msg.includes("no executor connected") ||
       msg.includes("Failed to send request");
-    if (transient && resilience && resilience.getState() === "connected") {
+    if (transient && gate === globalGateway && resilience?.getState() === "connected") {
       log.debug("[Gateway] Link blipped — retrying command");
       return await gate.execHaloCmd(command as any);
     }
@@ -202,6 +207,8 @@ async function execHaloCmdResilient(
 export function cleanupGateway() {
   globalGateway = null;
   resilience = null;
+  closeSocket?.();
+  closeSocket = null;
 }
 
 /**
@@ -212,7 +219,10 @@ export async function getBurnerAddressViaGateway(): Promise<BurnerKeyInfo> {
     throw new Error("Gateway not initialized. Please start pairing first.");
   }
   const gate = globalGateway;
-  await gate.waitConnected();
+  // waitConnected() only listens for the *next* connection event. A retry
+  // on a paired phone must also work when that event has already happened.
+  if (!resilience) throw new Error("GATEWAY_SESSION_CLOSED");
+  await resilience.waitForExecutor(EXECUTOR_WAIT_MS);
   const key = await scanCardKeys((cmd) => execHaloCmdResilient(gate, cmd), {
     allowPerSlotFallback: true,
   });
@@ -225,21 +235,39 @@ export async function getBurnerAddressViaGateway(): Promise<BurnerKeyInfo> {
  * The exec URL lets a phone join this signing session — never log it.
  */
 export async function startGatewayPairing(): Promise<GatewayPairInfo> {
-  globalGateway = new HaloGateway("wss://s1.halo-gateway.arx.org", {
-    createWebSocket: (url) => new WebSocket(url),
+  cleanupGateway();
+  let socket: WebSocket | undefined;
+  let cancelled = false;
+  const gateway = new HaloGateway("wss://s1.halo-gateway.arx.org", {
+    createWebSocket: (url) => {
+      socket = new WebSocket(url);
+      // Key generation may finish after the user has closed the dialog.
+      if (cancelled) socket.close();
+      return socket;
+    },
   });
+  globalGateway = gateway;
+  closeSocket = () => {
+    cancelled = true;
+    socket?.close();
+  };
 
   // Keep the session alive across brief phone drops (no constant re-scanning)
-  resilience = installSessionResilience(globalGateway);
-
-  const pairInfo = await globalGateway.startPairing();
-  const qrCodeDataURL = await QRCode.toDataURL(pairInfo.execURL, {
-    width: 256,
-    margin: 2,
-    color: { dark: "#000000", light: "#FFFFFF" },
-  });
-
-  return { execURL: pairInfo.execURL, qrCodeDataURL };
+  const session = installSessionResilience(gateway);
+  resilience = session;
+  try {
+    const pairInfo = await gateway.startPairing();
+    const qrCodeDataURL = await QRCode.toDataURL(pairInfo.execURL, {
+      width: 448,
+      margin: 2,
+      color: { dark: "#000000", light: "#FFFFFF" },
+    });
+    if (cancelled || session.getState() === "closed") throw new Error("GATEWAY_SESSION_CLOSED");
+    return { execURL: pairInfo.execURL, qrCodeDataURL };
+  } catch (err) {
+    if (gateway === globalGateway) cleanupGateway();
+    throw err;
+  }
 }
 
 /**

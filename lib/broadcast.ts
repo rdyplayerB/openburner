@@ -32,7 +32,8 @@ function messageOf(err: any): string {
 /** The node already has this exact transaction: it was sent. */
 function alreadyKnown(err: any): boolean {
   const msg = messageOf(err);
-  return ["already known", "known transaction", "already imported", "already exists", "alreadyknown"].some((s) => msg.includes(s));
+  // "unknown transaction" also contains "known transaction".
+  return /\b(already ?known|known transaction|already imported|transaction already exists)\b/.test(msg);
 }
 
 function nonceUsed(err: any): boolean {
@@ -45,6 +46,7 @@ function transport(err: any): boolean {
   const msg = messageOf(err);
   return (
     ["TIMEOUT", "NETWORK_ERROR", "SERVER_ERROR", "UNKNOWN_ERROR"].includes(err?.code) ||
+    msg.includes("unknown transaction") ||
     msg.includes("timeout") ||
     msg.includes("failed to fetch") ||
     msg.includes("rate limit") ||
@@ -55,14 +57,17 @@ function transport(err: any): boolean {
 
 /** Has the network seen this hash (pending or mined)? False when we can't tell. */
 async function seen(provider: ethers.Provider, hash: string): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const tx = await Promise.race([
       provider.getTransaction(hash),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), LOOKUP_TIMEOUT_MS)),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), LOOKUP_TIMEOUT_MS); }),
     ]);
-    return !!tx;
+    return tx?.hash.toLowerCase() === hash.toLowerCase();
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -76,13 +81,14 @@ export async function broadcastSigned(provider: ethers.Provider, signedTx: strin
     } catch (err) {
       lastError = err;
       if (alreadyKnown(err)) return hash;
-      // "Nonce too low" right after an earlier attempt usually means that attempt landed.
-      if (nonceUsed(err)) {
-        if (await seen(provider, hash)) return hash;
+      // A rejection only rules out this attempt. A previous attempt could
+      // have landed before timing out, even if this node has no record yet.
+      const nonceConflict = nonceUsed(err);
+      if (nonceConflict || !transport(err)) {
+        if ((nonceConflict || attempt > 0) && await seen(provider, hash)) return hash;
+        if (attempt > 0) throw new BroadcastUncertainError(hash, err);
         throw err;
       }
-      // A real rejection (not enough funds, fee too low, would revert): nothing was sent.
-      if (!transport(err)) throw err;
       if (await seen(provider, hash)) return hash;
       if (attempt < ATTEMPTS - 1) await new Promise((r) => setTimeout(r, retryDelayMs * (attempt + 1)));
     }

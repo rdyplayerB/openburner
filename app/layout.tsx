@@ -34,9 +34,7 @@ export const metadata: Metadata = {
       telephone: false,
     },
     other: {
-      'mobile-web-app-capable': 'yes',
       'apple-mobile-web-app-capable': 'yes',
-      'apple-mobile-web-app-status-bar-style': 'default',
       'msapplication-TileColor': '#E4572E',
       'msapplication-config': '/browserconfig.xml',
     },
@@ -66,18 +64,9 @@ export default function RootLayout({
         {/* PWA meta tags - only for hosted mode */}
         {isHosted && (
           <>
-            <link rel="manifest" href="/manifest.json" />
-            <meta name="theme-color" content="#E4572E" />
-            <meta name="apple-mobile-web-app-capable" content="yes" />
-            <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-            <meta name="apple-mobile-web-app-title" content="OpenBurner" />
             <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180x180.png" />
             <link rel="apple-touch-icon" sizes="152x152" href="/icons/icon-152x152.png" />
             <link rel="apple-touch-icon" sizes="120x120" href="/icons/icon-120x120.png" />
-            <meta name="msapplication-TileColor" content="#E4572E" />
-            <meta name="msapplication-config" content="/browserconfig.xml" />
-            {/* Android-specific meta tags */}
-            <meta name="mobile-web-app-capable" content="yes" />
             <meta name="application-name" content="OpenBurner" />
             <meta name="msapplication-tooltip" content="OpenBurner Mobile Wallet" />
             <meta name="msapplication-starturl" content="/" />

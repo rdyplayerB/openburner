@@ -47,9 +47,10 @@ export function TokenIcon({
           onError={() => setBroken(true)}
         />
       ) : (
-        <span className={`${s.box} rounded-full sw-mark rounded-full! flex items-center justify-center font-bold ${s.text}`}>
-          {(symbol || "?").charAt(0).toUpperCase()}
-        </span>
+        <span
+          className={`${s.box} sw-mark rounded-full! flex items-center justify-center font-bold ${s.text} before:content-[attr(data-initial)]`}
+          data-initial={(symbol || "?").charAt(0).toUpperCase()}
+        />
       )}
       {chainId !== undefined && (
         <span className={`absolute ${s.badge} rounded-full ring-2 ring-(--sw-surface) bg-(--sw-surface) overflow-hidden`}>
