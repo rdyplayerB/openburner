@@ -6,7 +6,7 @@ Use your Burner Ethereum card on an EVM network you choose. Connect with an NFC 
 
 ![Example transfer on Base showing the recipient, network and maximum gas fee before signing](docs/release/media/github-preview.png)
 
-OpenBurner is MIT-licensed. Network fees apply. Swaps include a **0.88% OpenBurner fee** in the token you sell. The screenshots use example data.
+OpenBurner is open source under the MIT license. Use the code to [start your own Burner project](#forking--customization).
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-6-blue.svg)](https://www.typescriptlang.org/)
 [![Next.js](https://img.shields.io/badge/Next.js-16-black.svg)](https://nextjs.org/)
@@ -32,7 +32,7 @@ Run it locally with HaLo Bridge or pair a phone with a QR code. A hosted deploym
 - 📱 **Flexible Connectivity** - Use a desktop USB NFC reader (HaLo Bridge) locally, or use your phone as the reader when hosted. On a phone, tap your card directly; on a computer, pair your phone by scanning the HaLo Gateway's QR code. Gateway sessions stay alive through brief phone sleeps so you keep working without re-pairing
 - 💰 **Token Management** - View balances for ETH and ERC-20 tokens
 - 💸 **Send Transactions** - Native and ERC-20 transfers with hardware signing
-- 🔄 **Token Swaps** - Decentralized swaps using [0x Standard Swap API](https://0x.org/docs/category/swap-api) (requires a 0x API key — your own locally, or one configured by the deployer when hosted)
+- 🔄 **Token Swaps** - Swap through the [0x Standard Swap API](https://0x.org/docs/category/swap-api). Swaps include a **0.88% OpenBurner fee** in the token you sell. Network gas is separate. The hosted app supplies the API key. When running locally, use your own.
 - 🖼️ **NFT Management** - View, receive, and send ERC-721 & ERC-1155 collectibles with a gallery view, full detail pages, and OpenSea links. Auto-discovery via an optional [Alchemy NFT API](https://www.alchemy.com) key, plus manual add-by-contract on any chain
 - 🔗 **WalletConnect** - Connect to dApps by scanning a WalletConnect QR or pasting its link (powered by [Reown](https://reown.com)). A header chip shows connected dApps with a live indicator and lets you manage or disconnect them
 - 📊 **Real-Time Prices** - CoinGecko price feeds, available in both local and hosted modes (hosted needs a CoinGecko API key — the free Demo tier works)
